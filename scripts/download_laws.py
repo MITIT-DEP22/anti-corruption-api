@@ -141,6 +141,7 @@ def process_law(law_number: str):
 
         with open(full_path, "w", encoding="utf-8") as f:
             f.write(f"---\n")
+            f.write(f"type: law\n")
             f.write(f"title: \"{title_raw}\"\n")
             f.write(f"law_number: \"{law_number}\"\n")
             f.write(f"source: {url}\n")
