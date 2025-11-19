@@ -6,4 +6,7 @@
 
 .env
 
-__pycac__
+__pycache__
+
+.chroma_db/
+.data/
