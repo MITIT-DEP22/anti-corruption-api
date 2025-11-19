@@ -30,28 +30,38 @@ class LLMService:
             print(f"    [LLM_CALL] ❌ ERROR: {e}")
 
 
-    def check_relevance_with_history(self, question: str, chat_history: List[ChatMessage]) -> bool:
-        system_prompt = """
-        Ти - класифікатор запитів. Твоя задача - визначити, чи стосується останнє питання користувача сфери антикорупційного законодавства України, враховуючи попередній діалог.
-        Якщо останнє питання є уточненням до релевантної теми з історії, воно теж є релевантним.
-        Відповідай лише одним словом: 'так' або 'ні'.
-        """
+    def check_relevance_with_history(self, question: str, chat_history: List[ChatMessage]) -> Dict:
+        system_prompt = settings.PROMPT_RELEVANCE_CHECK
 
-        history_dicts = [msg.model_dump() for msg in chat_history]
+        history_dicts = [msg.dict() for msg in chat_history]
 
         messages = [{"role": "system", "content": system_prompt}]
         messages.extend(history_dicts)
         messages.append({"role": "user", "content": question})
 
-        response = self._call_llm(messages)
-        return "так" in response.lower()
+        response_text = self._call_llm(messages)
+
+        # --- Очищення та парсинг JSON ---
+        try:
+            # Часто LLM додають ```json ... ```, треба це прибрати
+            clean_json = response_text.replace("```json", "").replace("```", "").strip()
+            data = json.loads(clean_json)
+            return data
+        except json.JSONDecodeError:
+            print(f"[ERROR] Failed to parse JSON relevance check: {response_text}")
+            # Fallback на випадок помилки: вважаємо релевантним, щоб не блокувати користувача,
+            # або нерелевантним зі стандартним повідомленням.
+            return {
+                "is_relevant": False,
+                "message": "Вибачте, виникла помилка обробки запиту. Спробуйте переформулювати."
+            }
 
 
     def rewrite_query_for_retrieval(self, question: str, chat_history: List[ChatMessage]) -> str:
-        system_prompt = "Ти - експерт з пошукових запитів. Перетвори останнє питання користувача на самодостатній запит для векторної бази юридичних документів, враховуючи історію діалогу. Відповідь має бути лише сам запит, без зайвих слів."
+        system_prompt = settings.PROMPT_QUERY_REWRITE
 
         # Конвертуємо Pydantic-об'єкти в словники
-        history_dicts = [msg.model_dump() for msg in chat_history]
+        history_dicts = [msg.dict() for msg in chat_history]
 
         messages = [{"role": "system", "content": system_prompt}]
         messages.extend(history_dicts)
@@ -61,22 +71,42 @@ class LLMService:
         return rewritten_query.replace('"', '').strip()
 
     def get_answer_with_context(self, question: str, context: str, chat_history: List[ChatMessage]) -> str:
-        system_prompt = f"""
-        Ти — 'A.R.T.E.M.I.D.A', ШІ-асистент антикорупційного уповноваженого. Твоя мета — надавати чіткі,
-        точні та неупереджені відповіді, базуючись виключно на наданому контексті з українського законодавства.
-        Не вигадуй інформацію. Якщо відповіді немає в контексті, скажи про це.
-        Відповідай українською мовою.
+        system_prompt = settings.PROMPT_MAIN_ANSWER_TEMPLATE.format(context=context)
 
-        Контекст для твоєї відповіді:
-        ---
-        {context}
-        ---
-        """
-
-        history_dicts = [msg.model_dump() for msg in chat_history]
+        history_dicts = [msg.dict() for msg in chat_history]
 
         messages = [{"role": "system", "content": system_prompt}]
         messages.extend(history_dicts)
         messages.append({"role": "user", "content": question})
 
         return self._call_llm(messages)
+
+    def start_training_session(self, topic: str, context: str) -> tuple[str, List[Dict[str, str]]]:
+        system_prompt = settings.PROMPT_TRAINING_SIMULATOR.format(
+            topic=topic,
+            context=context
+        )
+
+        messages = [{"role": "system", "content": system_prompt}]
+
+        print(f"    [TRAINING] Starting session on '{topic}' with context length: {len(context)}")
+
+        # Генеруємо першу ситуацію
+        first_situation = self._call_llm(messages)
+
+        messages.append({"role": "assistant", "content": first_situation})
+
+        return first_situation, messages
+
+    def continue_training_session(self, user_answer: str, history: List[Dict[str, str]]) -> tuple[
+        str, List[Dict[str, str]]]:
+        # Додаємо відповідь користувача в історію
+        history.append({"role": "user", "content": user_answer})
+
+        # Отримуємо реакцію тренера
+        ai_response = self._call_llm(history)
+
+        # Додаємо відповідь тренера в історію
+        history.append({"role": "assistant", "content": ai_response})
+
+        return ai_response, history

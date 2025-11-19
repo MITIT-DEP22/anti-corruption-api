@@ -1,6 +1,7 @@
 # main.py
 import requests
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from app.api import chat, analysis, reports, training
 from app.core.config import settings
 
@@ -39,6 +40,20 @@ def check_ollama_connection():
 
 app = FastAPI(title="Асистент 'ARTEMIDA'")
 
+# origins = [
+#     "http://localhost",
+#     "http://localhost:3000",
+# ]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    # allow_origins=origins, # <-- Для реального продукту краще вказати конкретні
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 
 # --- Логування при старті ---
 @app.on_event("startup")
@@ -53,6 +68,7 @@ def startup_event():
 
 # Підключення роутерів
 app.include_router(chat.router, prefix="/chat", tags=["Chat"])
+app.include_router(training.router, prefix="/training", tags=["Training Simulation"])
 
 
 # ... інші роутери
