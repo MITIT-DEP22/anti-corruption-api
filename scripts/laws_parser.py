@@ -1,3 +1,5 @@
+# zakon.rada.gov.ua
+
 import requests
 from bs4 import BeautifulSoup
 import re
@@ -36,81 +38,98 @@ def get_title(soup: BeautifulSoup) -> str:
 
 
 def extract_clean_text(soup: BeautifulSoup) -> str:
-    """Парсить текст закону, ітеруючи по блоках для збереження структури."""
+    """Парсить текст закону, зберігаючи структуру, та видаляє службові вставки {} ТІЛЬКИ на початку."""
 
     txt_div = soup.select_one(".rvts0")
-
     if not txt_div:
         raise RuntimeError("Не знайдено контейнер тексту (.rvts0)")
 
     result_lines = []
+    initial_brace_cleanup_done = False  # Позначаємо, чи ми вже пройшли початкову зону очищення
 
-    # Збираємо всі блоки, які потенційно містять текст: параграфи, div/em, які містять текст
-    # Використовуємо рекурсивний пошук тільки на найвищому рівні, щоб уникнути вкладеності
+    # Збираємо блоки (без глибокої рекурсії)
     content_blocks = txt_div.find_all(['div', 'p', 'em'], recursive=False)
 
     for block in content_blocks:
-
-        # Пропускаємо div, що містять таблиці-шапки/кінцівки, якщо вони не містять ключових заголовків
+        # === Пропускаємо блоки-шапки/підвали, які не є частиною самого положення ===
         if block.name == 'div' and (block.get('class') == ['rvps14'] or block.get('class') == ['rvps8']):
             block_text_check = block.get_text(separator=" ").strip()
-            if not (
-                    'Про затвердження Типового положення' in block_text_check or 'ТИПОВЕ ПОЛОЖЕННЯ' in block_text_check):
+            if not ('Про затвердження Типового положення' in block_text_check or
+                    'ТИПОВЕ ПОЛОЖЕННЯ' in block_text_check):
                 continue
 
-        # Отримуємо текст блоку
         block_text_raw = block.get_text(separator=" ").strip()
-
         if not block_text_raw:
             continue
 
-        # 1. Очищення тексту: нормалізація пробілів, видалення спеціальних пробілів
-        # Заміна нестандартних пробілів на звичайний пробіл.
+        # Нормалізація пробілів
         block_text = re.sub(r'[^\S\n\r\t]+', ' ', block_text_raw, flags=re.UNICODE)
-        # Нормалізація пробілів: замінюємо множинні пробіли на один.
         block_text = re.sub(r'[ \t]+', ' ', block_text).strip()
-        block_text = re.sub(r'\n+', '\n', block_text).strip()  # Зменшуємо множинні \n до одного
+        block_text = re.sub(r'\n+', '\n', block_text).strip()
 
-        # 2. Видалення службових вставок про зміни та редакцію
+        # === Видалення службових вставок про зміни (по всьому тексту) ===
         block_text = CHANGES_PATTERN.sub('', block_text).strip()
 
         if not block_text:
             continue
 
-        # 3. Фільтрація шапки/кінцівки документа
+        # === Фільтр шапки/підписів ===
         if IGNORE_PATTERNS.search(block_text):
             continue
 
-        # 4. Форматування: Розділи та заголовки додаємо з додатковим розділенням
+        # =================================================================
+        # === НОВА ЛОГІКА: Видалення {} ТІЛЬКИ НА ПОЧАТКУ ДОКУМЕНТА ===
+        # =================================================================
+        if not initial_brace_cleanup_done:
+            # 1. Видаляємо весь вміст у фігурних дужках { ... }
+            block_text = re.sub(r'\{.*?\}', '', block_text, flags=re.DOTALL).strip()
+
+            # 2. Якщо після цього рядок став порожнім — пропускаємо його
+            if not block_text:
+                continue
+
+            # 3. Також видаляємо рядки, які містять тільки круглі дужки з датою чи номером акту
+            #    (наприклад: "(Із змінами...)", "(в редакції...)" тощо) — теж тільки на початку
+            block_text = re.sub(r'^\s*\(.*?\)\s*$', '', block_text).strip()
+
+            # 4. Якщо після всіх чисток рядок порожній — пропускаємо
+            if not block_text:
+                continue
+
+            # 5. Якщо цей блок уже має змістовний текст (наприклад, "ТИПОВЕ ПОЛОЖЕННЯ", розділ I тощо)
+            #    — вважаємо, що початок закінчився
+            if re.search(r'ТИПОВЕ ПОЛОЖЕННЯ|I+\.|І+\.|Загальні положення|Основні завдання',
+                         block_text, re.I):
+                initial_brace_cleanup_done = True
+        # Якщо вже пройшли початок — більше НЕ чіпаємо фігурні дужки
+
+        # =================================================================
+        # === Форматування заголовків ===
+        # =================================================================
         is_major_header = re.match(
-            r"^\s*(ТИПОВЕ ПОЛОЖЕННЯ|I\.\s+Загальні положення|II\.\s+Основні завдання та функції|III\.\s+Права|IV\.\s+Керівник)",
+            r"^\s*(ТИПОВЕ ПОЛОЖЕННЯ|I+\.\s+Загальні положення|II+\.|III+\.|IV+\.|V+\.|Керівник)",
             block_text, re.I | re.UNICODE
         )
 
         if is_major_header:
-            # Додаємо додаткове розділення перед основними розділами
             result_lines.append("\n" + block_text + "\n")
         else:
-            # Звичайний абзац чи пункт
             result_lines.append(block_text)
 
-    # 5. Фінальне очищення та форматування
-    # Об'єднуємо всі абзаци подвійним переведенням рядка
+    # === Збірка фінального тексту ===
     final_content = "\n\n".join(filter(None, (line.strip() for line in result_lines)))
 
-    # Прибираємо можливий залишок службової інформації на початку тексту
+    # Додаткове очищення залишків шапки наказу
     final_content = re.sub(r'^НАЦІОНАЛЬНЕ АГЕНТСТВО.*?НАКАЗУЮ:\s*', '', final_content,
                            flags=re.DOTALL | re.IGNORECASE).strip()
 
-    # Замінюємо три і більше \n на \n\n
+    # Нормалізація відступів
     final_content = re.sub(r'\n{3,}', '\n\n', final_content).strip()
 
-    # Видаляємо артефакти з посилань на статті, наприклад, '1 - 1'
-    final_content = final_content.replace('- 1', '-1')
-    final_content = final_content.replace('- 9', '-9')
+    # Виправлення артефактів типу "- 1" → "-1"
+    final_content = final_content.replace('- 1', '-1').replace('- 9', '-9')
 
     return final_content
-
 
 def process_law(law_number: str):
     """Завантажує та зберігає один закон."""
@@ -143,7 +162,7 @@ def process_law(law_number: str):
             f.write(f"---\n")
             f.write(f"type: law\n")
             f.write(f"title: \"{title_raw}\"\n")
-            f.write(f"law_number: \"{law_number}\"\n")
+            f.write(f"number-in-type: \"{law_number}\"\n")
             f.write(f"source: {url}\n")
             f.write(f"---\n\n")
             f.write(content)

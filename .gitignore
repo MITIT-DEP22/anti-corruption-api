@@ -11,5 +11,8 @@ app/__pycache__
 chroma_db/
 data/
 
-scripts/laws_list.txt
-cache
+scripts/.venv
+
+cache/*
+
+!cache/static

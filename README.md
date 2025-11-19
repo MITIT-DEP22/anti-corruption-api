@@ -13,6 +13,13 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+type:
+
+handbook
+regulation
+risk
+law
+
 ### Pull laws
 
 To pull laws from zakon.rada.gov.ua create `laws_list.txt` and fill with laws id on each line, than

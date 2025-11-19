@@ -1,3 +1,5 @@
+# antycorportal.nazk.gov.ua
+
 import os
 import time
 import requests
