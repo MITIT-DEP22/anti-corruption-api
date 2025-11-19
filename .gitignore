@@ -10,3 +10,5 @@ app/__pycache__
 
 chroma_db/
 data/
+
+scripts/laws_list.txt
