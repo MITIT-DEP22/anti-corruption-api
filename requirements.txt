@@ -4,7 +4,7 @@ anyio==4.11.0
 backoff==2.2.1
 certifi==2025.11.12
 charset-normalizer==3.4.4
-chromadb==0.3.23
+chromadb
 click==8.3.1
 clickhouse-connect==0.10.0
 distro==1.9.0
@@ -62,3 +62,5 @@ uvloop==0.22.1
 watchfiles==1.1.1
 websockets==15.0.1
 zstandard==0.25.0
+cryptography
+neo4j
