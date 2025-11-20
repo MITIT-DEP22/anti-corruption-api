@@ -53,6 +53,7 @@ def ask_question(
     # --- Перебудова запиту для пошуку ---
     print("\n[STEP 3] Rewriting query for retrieval...")
     rewritten_query = llm_service.rewrite_query_for_retrieval(request.question, history)
+    # rewritten_query = request.question
     print(f"--> Rewritten query: '{rewritten_query}'")
 
     # --- Пошук контексту в ChromaDB ---
@@ -60,7 +61,7 @@ def ask_question(
 
 
     # TODO коли буде готова chromaDB видалити Mock Content
-    context = rag_service.search_context(rewritten_query)
+    context, sources = rag_service.search_context(rewritten_query, settings.N_RESULTS)
 
     # context = ""
     # if settings.USE_MOCK_CONTEXT:
@@ -94,6 +95,23 @@ def ask_question(
     final_answer = llm_service.get_answer_with_context(request.question, context, history)
     print(f"--> Final answer generated (first 80 chars): '{final_answer[:80]}...'")
 
+    doc_suggestion = None
+    doc_title = None
+
+    if is_relevant:
+        temp_history_for_check = history + [
+            ChatMessage(role="user", content=request.question),
+            ChatMessage(role="assistant", content=final_answer)
+        ]
+
+        # Запускаємо детектор
+        detected_slug = llm_service.detect_document_intent(temp_history_for_check)
+
+        if detected_slug:
+            doc_suggestion = detected_slug
+            doc_title = settings.SUPPORTED_DOCUMENTS[detected_slug]
+            print(f"[INFO] 📄 Document Triggered: {doc_suggestion} ({doc_title})")
+
     # --- Оновлення історії чату ---
     print("\n[STEP 6] Updating chat history.")
     history.append(ChatMessage(role="user", content=request.question))
@@ -101,7 +119,14 @@ def ask_question(
     chat_histories[chat_id] = history
     print("=" * 55 + "\n")
 
-    return AnswerResponse(answer=final_answer, chat_id=chat_id)
+    return AnswerResponse(
+        answer=final_answer,
+        chat_id=chat_id,
+        sources=sources,
+        context=context,
+        document_suggestion=doc_suggestion,
+        document_title=doc_title
+    )
 
 
 @router.post("/clear_history")

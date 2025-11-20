@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 from pydantic import BaseModel
 
 class ChatMessage(BaseModel):
@@ -12,4 +12,8 @@ class QuestionRequest(BaseModel):
 class AnswerResponse(BaseModel):
     answer: str
     chat_id: str
-    sources: List[str] = []
+    sources: List[str] = [],
+    context: str = ""
+
+    document_suggestion: Optional[str] = None
+    document_title: Optional[str] = None

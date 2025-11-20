@@ -110,3 +110,74 @@ class LLMService:
         history.append({"role": "assistant", "content": ai_response})
 
         return ai_response, history
+
+    def detect_document_intent(self, chat_history: List[ChatMessage]) -> str | None:
+        """
+        Визначає, чи потрібен документ на основі діалогу.
+        Повертає slug документа або None.
+        """
+        # Формуємо список доступних типів для промпта
+        doc_types_str = ", ".join([f'"{k}"' for k in settings.SUPPORTED_DOCUMENTS.keys()])
+
+        system_prompt = settings.PROMPT_DOC_TRIGGER.format(doc_types=doc_types_str)
+
+        # Перетворюємо історію в словники (Pydantic v2)
+        history_dicts = [msg.model_dump() for msg in chat_history]
+
+        messages = [{"role": "system", "content": system_prompt}]
+        messages.extend(history_dicts)  # Передаємо всю історію, щоб контекст був повним
+
+        # Викликаємо LLM
+        response = self._call_llm(messages)
+
+        # Чистимо відповідь від можливого сміття (лапки, пробіли)
+        cleaned_response = response.strip().replace('"', '').replace("'", "").lower()
+
+        print(f"    [DOC_DETECT] AI suggest: '{cleaned_response}'")
+
+        # Перевіряємо, чи повернув ШІ валідний ключ із нашого конфігу
+        if cleaned_response in settings.SUPPORTED_DOCUMENTS:
+            return cleaned_response
+
+        return None
+
+    def extract_document_data(self, chat_history: List[ChatMessage], doc_type: str) -> dict:
+        """
+        Аналізує історію чату і витягує дані для заповнення шаблону документа.
+        Повертає словник (dict).
+        """
+        # Отримуємо "людську" назву документа для кращого розуміння моделлю
+        # (напр. "conflict_report" -> "Повідомлення про конфлікт інтересів")
+        # Припускаємо, що у вас є словник SUPPORTED_DOCUMENTS у settings
+        doc_human_name = settings.SUPPORTED_DOCUMENTS.get(doc_type, doc_type)
+
+        # Формуємо промпт
+        system_prompt = settings.PROMPT_DOC_EXTRACTION.format(doc_type=doc_human_name)
+
+        # Готуємо історію (Pydantic v2 використовує model_dump)
+        history_dicts = [msg.model_dump() for msg in chat_history]
+
+        messages = [{"role": "system", "content": system_prompt}]
+        messages.extend(history_dicts)
+
+        print(f"    [DOC_EXTRACT] Extracting data for: {doc_type}...")
+
+        # Викликаємо LLM
+        response_text = self._call_llm(messages)
+
+        # --- Очищення та Парсинг JSON ---
+        try:
+            # Видаляємо можливі markdown-теги, якщо модель їх додала
+            clean_json = response_text.replace("```json", "").replace("```", "").strip()
+
+            data = json.loads(clean_json)
+            return data
+
+        except json.JSONDecodeError:
+            print(f"[ERROR] Failed to parse JSON from LLM. Raw response: {response_text}")
+            # Повертаємо пустий словник або словник з помилкою, щоб docxtpl не впав
+            return {
+                "description": "Автоматичне заповнення не вдалося. Будь ласка, заповніть вручну.",
+                "recipient": "________________",
+                "sender_name": "________________"
+            }
