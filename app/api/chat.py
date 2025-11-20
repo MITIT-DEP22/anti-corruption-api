@@ -1,8 +1,4 @@
-import os
-
 from fastapi import APIRouter, Depends, HTTPException
-
-from app.core.config import settings
 from app.schemas.chat import QuestionRequest, AnswerResponse, ChatMessage
 from app.services.llm_service import LLMService
 from app.services.rag_service import RAGService
@@ -38,17 +34,18 @@ def ask_question(
 
     # --- Перевірка на релевантність з урахуванням історії ---
     print("\n[STEP 2] Checking relevance with history...")
-    relevance_result = llm_service.check_relevance_with_history(request.question, history)
-    is_relevant = relevance_result.get("is_relevant", False)
-    relevance_message = relevance_result.get("message", "")
+    is_relevant = llm_service.check_relevance_with_history(request.question, history)
     print(f"--> Relevance check result: {is_relevant}")
 
     if not is_relevant:
-        history.append(ChatMessage(role="user", content=request.question))
-        history.append(ChatMessage(role="assistant", content=relevance_message))
-        chat_histories[chat_id] = history
+        answer = "Вибачте, я можу надавати консультації лише з питань антикорупційного законодавства України. Будь ласка, поставте питання, що стосується цієї теми."
+        print(f"[RESULT] Question is not relevant. Sending default response.")
 
-        return AnswerResponse(answer=relevance_message, chat_id=chat_id)
+        # Оновлюємо історію, щоб бот пам'ятав, що він відмовив
+        history.append(ChatMessage(role="user", content=request.question))
+        history.append(ChatMessage(role="assistant", content=answer))
+        chat_histories[chat_id] = history
+        return AnswerResponse(answer=answer, chat_id=chat_id)
 
     # --- Перебудова запиту для пошуку ---
     print("\n[STEP 3] Rewriting query for retrieval...")
@@ -57,38 +54,12 @@ def ask_question(
 
     # --- Пошук контексту в ChromaDB ---
     print("\n[STEP 4] Searching for context in RAG service...")
-
-
-    # TODO коли буде готова chromaDB видалити Mock Content
-    # context = rag_service.search_context(rewritten_query)
-    context = None
-
-    context = ""
-    if settings.USE_MOCK_CONTEXT:
-        print(f"[INFO] 🛠️ MOCK MODE ENABLED. Reading from: {settings.MOCK_CONTEXT_PATH}")
-        try:
-            # Отримуємо абсолютний шлях, щоб уникнути помилок
-            file_path = os.path.abspath(settings.MOCK_CONTEXT_PATH)
-
-            with open(file_path, "r", encoding="utf-8") as f:
-                context = f.read()
-
-            print(f"[INFO] Mock context loaded successfully ({len(context)} chars).")
-        except FileNotFoundError:
-            print(f"[ERROR] Mock file not found at {file_path}!")
-            raise HTTPException(status_code=500, detail="Mock context file missing.")
+    context = rag_service.search_context(rewritten_query)
+    if not context:
+        context = "Контекст не знайдено."
+        print(f"--> Context not found")
     else:
-        print(f"[INFO] 🔍 RAG MODE. Searching in ChromaDB...")
-        context = rag_service.search_context(rewritten_query)
-        if not context:
-            print("[WARNING] No context found in DB. Using fallback.")
-            context = "Застосовуй загальні норми Закону України 'Про запобігання корупції'."
-
-    # if not context:
-    #     context = "Контекст не знайдено."
-    #     print(f"--> Context not found")
-    # else:
-    #     print(f"--> Context found: {len(context)} characters")
+        print(f"--> Context found: {len(context)} characters")
 
     # --- Генерація фінальної відповіді ---
     print("\n[STEP 5] Generating final answer with context...")
