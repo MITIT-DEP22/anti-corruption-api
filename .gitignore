@@ -8,6 +8,13 @@
 
 app/__pycache__
 
+app/core/__pycache__
+app/services/__pycache__
+
+neo4j/
+.neo4j
+neo4j
+
 chroma_db/
 data/
 
