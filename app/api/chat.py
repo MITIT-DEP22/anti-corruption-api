@@ -60,35 +60,34 @@ def ask_question(
 
 
     # TODO коли буде готова chromaDB видалити Mock Content
-    # context = rag_service.search_context(rewritten_query)
-    context = None
+    context = rag_service.search_context(rewritten_query)
 
-    context = ""
-    if settings.USE_MOCK_CONTEXT:
-        print(f"[INFO] 🛠️ MOCK MODE ENABLED. Reading from: {settings.MOCK_CONTEXT_PATH}")
-        try:
-            # Отримуємо абсолютний шлях, щоб уникнути помилок
-            file_path = os.path.abspath(settings.MOCK_CONTEXT_PATH)
-
-            with open(file_path, "r", encoding="utf-8") as f:
-                context = f.read()
-
-            print(f"[INFO] Mock context loaded successfully ({len(context)} chars).")
-        except FileNotFoundError:
-            print(f"[ERROR] Mock file not found at {file_path}!")
-            raise HTTPException(status_code=500, detail="Mock context file missing.")
-    else:
-        print(f"[INFO] 🔍 RAG MODE. Searching in ChromaDB...")
-        context = rag_service.search_context(rewritten_query)
-        if not context:
-            print("[WARNING] No context found in DB. Using fallback.")
-            context = "Застосовуй загальні норми Закону України 'Про запобігання корупції'."
-
-    # if not context:
-    #     context = "Контекст не знайдено."
-    #     print(f"--> Context not found")
+    # context = ""
+    # if settings.USE_MOCK_CONTEXT:
+    #     print(f"[INFO] 🛠️ MOCK MODE ENABLED. Reading from: {settings.MOCK_CONTEXT_PATH}")
+    #     try:
+    #         # Отримуємо абсолютний шлях, щоб уникнути помилок
+    #         file_path = os.path.abspath(settings.MOCK_CONTEXT_PATH)
+    #
+    #         with open(file_path, "r", encoding="utf-8") as f:
+    #             context = f.read()
+    #
+    #         print(f"[INFO] Mock context loaded successfully ({len(context)} chars).")
+    #     except FileNotFoundError:
+    #         print(f"[ERROR] Mock file not found at {file_path}!")
+    #         raise HTTPException(status_code=500, detail="Mock context file missing.")
     # else:
-    #     print(f"--> Context found: {len(context)} characters")
+    #     print(f"[INFO] 🔍 RAG MODE. Searching in ChromaDB...")
+    #     context = rag_service.search_context(rewritten_query)
+    #     if not context:
+    #         print("[WARNING] No context found in DB. Using fallback.")
+    #         context = "Застосовуй загальні норми Закону України 'Про запобігання корупції'."
+
+    if not context:
+        context = "Контекст не знайдено."
+        print(f"--> Context not found")
+    else:
+        print(f"--> Context found: {len(context)} characters")
 
     # --- Генерація фінальної відповіді ---
     print("\n[STEP 5] Generating final answer with context...")
