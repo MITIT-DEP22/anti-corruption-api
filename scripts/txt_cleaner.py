@@ -163,4 +163,4 @@ def process_directory(input_path_str, output_path_str, ignore_list):
 
 # --- ЗАПУСК ---
 if __name__ == "__main__":
-    process_directory(INPUT_DIR, OUTPUT_DIR)
+    process_directory(INPUT_DIR, OUTPUT_DIR, IGNORE_DIRS)

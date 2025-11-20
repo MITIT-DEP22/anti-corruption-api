@@ -137,4 +137,4 @@ def process_directory(input_root, output_root, ignore_list):
     print(f"\n🏁 Готово. Оброблено файлів: {file_counter}")
 
 if __name__ == "__main__":
-    process_directory(INPUT_DIR, OUTPUT_DIR)
+    process_directory(INPUT_DIR, OUTPUT_DIR, IGNORE_DIRS)
