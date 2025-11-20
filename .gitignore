@@ -8,6 +8,11 @@
 
 app/__pycache__
 
+.__pycache__
+
+app/core/__pycache__
+app/services/__pycache__
+
 chroma_db/
 data/
 
