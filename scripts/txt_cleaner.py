@@ -6,6 +6,12 @@ import shutil
 INPUT_DIR = "../cache/static/"  # Папка з "брудними" txt файлами
 OUTPUT_DIR = "../cache/clean/"  # Папка, куди збережеться результат
 
+IGNORE_DIRS = [
+    "../cache/clean",
+    "../cache/semantic",
+    OUTPUT_DIR,
+]
+
 
 def extract_header_and_body(text):
     """
@@ -98,13 +104,16 @@ def clean_legal_text(text):
     return "\n\n".join(merged_text)
 
 
-def process_directory(input_path_str, output_path_str):
-    # Використовуємо абсолютні шляхи для надійності
+def process_directory(input_path_str, output_path_str, ignore_list):
     abs_input = os.path.abspath(input_path_str)
     abs_output = os.path.abspath(output_path_str)
 
+    # 1. Перетворюємо список ігнорування на абсолютні шляхи для коректного порівняння
+    abs_ignore_set = {os.path.abspath(p) for p in ignore_list}
+
     print(f"🔎 Вхідна папка: {abs_input}")
     print(f"💾 Вихідна папка: {abs_output}")
+    print(f"🚫 Ігноруємо шляхи: {abs_ignore_set}")
 
     if not os.path.exists(abs_input):
         print(f"❌ ПОМИЛКА: Директорія {abs_input} не існує.")
@@ -112,34 +121,30 @@ def process_directory(input_path_str, output_path_str):
 
     file_counter = 0
 
-    # walk проходить рекурсивно по всіх папках
     for root, dirs, files in os.walk(abs_input):
+        # --- ВАЖЛИВО: Фільтрація папок ---
+        # os.walk дозволяє змінювати список 'dirs' на місці.
+        # Якщо видалити папку з цього списку, os.walk не піде в неї.
+
+        # Ми залишаємо тільки ті папки, повний шлях до яких НЕ входить у список ігнорування
+        dirs[:] = [d for d in dirs if os.path.abspath(os.path.join(root, d)) not in abs_ignore_set]
+
         for file in files:
             if file.endswith(".txt"):
-                # Шляхи до файлів
                 full_input_path = os.path.join(root, file)
-
-                # Визначаємо відносний шлях, щоб зберегти структуру папок
-                # Наприклад: root = /.../guidelines/subfolder -> relative = subfolder
                 relative_path = os.path.relpath(root, abs_input)
 
-                # Створюємо цільову папку
                 target_dir = os.path.join(abs_output, relative_path)
                 os.makedirs(target_dir, exist_ok=True)
-
                 target_file_path = os.path.join(target_dir, file)
 
                 try:
                     with open(full_input_path, 'r', encoding='utf-8') as f_in:
                         raw_content = f_in.read()
 
-                    # 1. Витягуємо старий хедер
                     header, body = extract_header_and_body(raw_content)
-
-                    # 2. Чистимо тіло (маркери видаляються всередині функції)
                     cleaned_body = clean_legal_text(body)
 
-                    # 3. Збираємо назад
                     if header:
                         final_content = f"{header}\n{cleaned_body}"
                     else:
@@ -149,13 +154,12 @@ def process_directory(input_path_str, output_path_str):
                         f_out.write(final_content)
 
                     file_counter += 1
-                    print(f"✅ Оброблено: {os.path.join(relative_path, file)}")
+                    # print(f"✅ Оброблено: {os.path.join(relative_path, file)}")
 
                 except Exception as e:
                     print(f"❌ Помилка обробки {file}: {e}")
 
     print(f"\n🏁 Завершено. Оброблено файлів: {file_counter}")
-
 
 # --- ЗАПУСК ---
 if __name__ == "__main__":

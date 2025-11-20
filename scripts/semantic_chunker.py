@@ -9,6 +9,11 @@ OUTPUT_DIR = "../cache/semantic/"  # Вихідна директорія
 SEPARATOR = "\n\n===\n\n"  # Розділювач блоків
 SIMILARITY_THRESHOLD = 0.5  # Поріг схожості (0.5 - збалансований)
 
+IGNORE_DIRS = [
+    "../cache/static",  # "Сирі" дані (на всяк випадок)
+    OUTPUT_DIR,         # Сама папка виводу (щоб не читати те, що пишемо, якщо шляхи перетинаються)
+]
+
 print("⏳ Завантаження моделі...")
 model = SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')
 print("✅ Модель готова.")
@@ -72,28 +77,37 @@ def semantic_chunk_text(text_body):
     return SEPARATOR.join(final_chunks)
 
 
-def process_directory(input_root, output_root):
-    print(f"🚀 Старт обробки з папки: {input_root}")
+def process_directory(input_root, output_root, ignore_list):
+    # --- [ДОДАНО] Конвертація шляхів у абсолютні для коректної роботи фільтра ---
+    abs_input = os.path.abspath(input_root)
+    abs_output = os.path.abspath(output_root)
+    abs_ignore_set = {os.path.abspath(p) for p in ignore_list}
 
-    if not os.path.exists(input_root):
-        print(f"❌ Помилка: Папка '{input_root}' не знайдена.")
+    print(f"🚀 Старт обробки з папки: {abs_input}")
+    print(f"🚫 Ігноруємо папки: {abs_ignore_set}")  # --- [ДОДАНО] Інфо про ігнор
+
+    if not os.path.exists(abs_input):
+        print(f"❌ Помилка: Папка '{abs_input}' не знайдена.")
         return
 
     file_counter = 0
 
-    # os.walk автоматично йде вглиб (рекурсивно)
-    for root, dirs, files in os.walk(input_root):
+    # --- [ЗМІНА] Використовуємо abs_input у os.walk
+    for root, dirs, files in os.walk(abs_input):
+
+        # --- [ДОДАНО] Фільтрація списку папок "на льоту" ---
+        # Це запобігає заходу скрипта в заборонені директорії
+        dirs[:] = [d for d in dirs if os.path.abspath(os.path.join(root, d)) not in abs_ignore_set]
+
         for file in files:
             if file.endswith(".txt"):
-                # Повні шляхи
                 full_input_path = os.path.join(root, file)
 
-                # Відносний шлях для збереження структури
-                # Наприклад: subfolder/file.txt
-                relative_path = os.path.relpath(root, input_root)
+                # --- [ЗМІНА] Рахуємо відносний шлях від абсолютного кореня
+                relative_path = os.path.relpath(root, abs_input)
 
-                # Формуємо вихідну папку
-                target_dir = os.path.join(output_root, relative_path)
+                # --- [ЗМІНА] Використовуємо abs_output
+                target_dir = os.path.join(abs_output, relative_path)
                 target_path = os.path.join(target_dir, file)
 
                 os.makedirs(target_dir, exist_ok=True)
@@ -115,13 +129,12 @@ def process_directory(input_root, output_root):
                         f_out.write(final_content)
 
                     file_counter += 1
-                    print(f"✅ {os.path.join(relative_path, file)}")
+                    # print(f"✅ {os.path.join(relative_path, file)}")
 
                 except Exception as e:
                     print(f"❌ Помилка {file}: {e}")
 
     print(f"\n🏁 Готово. Оброблено файлів: {file_counter}")
-
 
 if __name__ == "__main__":
     process_directory(INPUT_DIR, OUTPUT_DIR)
