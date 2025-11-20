@@ -33,7 +33,7 @@ class LLMService:
     def check_relevance_with_history(self, question: str, chat_history: List[ChatMessage]) -> Dict:
         system_prompt = settings.PROMPT_RELEVANCE_CHECK
 
-        history_dicts = [msg.dict() for msg in chat_history]
+        history_dicts = [msg.model_dump() for msg in chat_history]
 
         messages = [{"role": "system", "content": system_prompt}]
         messages.extend(history_dicts)
@@ -61,7 +61,7 @@ class LLMService:
         system_prompt = settings.PROMPT_QUERY_REWRITE
 
         # Конвертуємо Pydantic-об'єкти в словники
-        history_dicts = [msg.dict() for msg in chat_history]
+        history_dicts = [msg.model_dump() for msg in chat_history]
 
         messages = [{"role": "system", "content": system_prompt}]
         messages.extend(history_dicts)
@@ -73,7 +73,7 @@ class LLMService:
     def get_answer_with_context(self, question: str, context: str, chat_history: List[ChatMessage]) -> str:
         system_prompt = settings.PROMPT_MAIN_ANSWER_TEMPLATE.format(context=context)
 
-        history_dicts = [msg.dict() for msg in chat_history]
+        history_dicts = [msg.model_dump() for msg in chat_history]
 
         messages = [{"role": "system", "content": system_prompt}]
         messages.extend(history_dicts)
