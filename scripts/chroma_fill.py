@@ -4,14 +4,14 @@ import chromadb
 from chromadb.utils import embedding_functions
 
 # --- НАЛАШТУВАННЯ ---
-INPUT_DIR = "../cache/semantic/"  # Папка з файлами
+INPUT_DIR = "../cache/clean/"  # Папка з файлами
 DB_PATH = "../chroma_db"  # Де буде база
 COLLECTION_NAME = "legal_docs"  # Назва колекції
-SEPARATOR = "==="  # Розділювач
 EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
-# --- НАЛАШТУВАННЯ ПЕРЕКРИТТЯ (OVERLAP) ---
-OVERLAP_WORD_COUNT = 10  # Скільки слів брати з попередніх частин
+# --- НАЛАШТУВАННЯ ЧАНКІНГУ (Символи) ---
+CHUNK_SIZE = 1000  # Розмір одного шматка в символах
+OVERLAP_SIZE = 200  # Розмір перекриття в символах
 
 
 def setup_chroma():
@@ -32,10 +32,13 @@ def setup_chroma():
 def parse_header(header_text):
     """Парсить YAML-подібний хедер у словник metadata."""
     metadata = {}
-    for line in header_text.split('\n'):
+    # Розбиваємо по рядках
+    lines = header_text.split('\n')
+    for line in lines:
         line = line.strip()
         if not line or line == "---":
             continue
+        # Шукаємо патерн "key: value"
         match = re.match(r'^([\w-]+):\s*"?([^"]+)"?$', line)
         if match:
             key = match.group(1)
@@ -44,47 +47,41 @@ def parse_header(header_text):
     return metadata
 
 
-def get_overlap_text(previous_chunks, needed_words):
+def split_text_with_overlap(text, chunk_size, overlap):
     """
-    Рекурсивно (або ітеративно) збирає останні N слів з попередніх чанків.
-    Якщо попередній чанк закороткий, бере з ще ранішого.
+    Розбиває текст на шматки фіксованої довжини з перекриттям.
     """
-    if not previous_chunks:
-        return ""
+    chunks = []
+    text_len = len(text)
+    start = 0
 
-    gathered_words = []
-    words_to_collect = needed_words
+    # Якщо текст коротший за розмір чанка, повертаємо його цілком
+    if text_len <= chunk_size:
+        return [text]
 
-    # Йдемо по історії у зворотному порядку (від найближчого до найдальшого)
-    for chunk in reversed(previous_chunks):
-        # Розбиваємо чанк на слова
-        words = chunk.split()
+    while start < text_len:
+        end = start + chunk_size
+        # Беремо зріз тексту
+        chunk = text[start:end]
+        chunks.append(chunk)
 
-        if not words:
-            continue
-
-        # Беремо необхідну кількість слів з кінця
-        take_count = min(len(words), words_to_collect)
-        segment = words[-take_count:]
-
-        # Додаємо їх на початок нашого накопичувача (бо йдемо з кінця)
-        gathered_words = segment + gathered_words
-
-        words_to_collect -= take_count
-
-        # Якщо назбирали достатньо - виходимо
-        if words_to_collect <= 0:
+        # Якщо ми дійшли до кінця тексту - виходимо
+        if end >= text_len:
             break
 
-    return " ".join(gathered_words)
+        # Зсуваємо початок наступного чанка назад на розмір overlap
+        start += (chunk_size - overlap)
+
+    return chunks
 
 
 def process_file(filepath):
-    """Читає файл, парсить хедер, розбиває на чанки та додає перекриття."""
+    """Читає файл, відділяє хедер і ріже тіло на чанки по символах."""
     with open(filepath, 'r', encoding='utf-8') as f:
         content = f.read()
 
     # 1. Розділення на Хедер і Тіло
+    # Шукаємо блок між першими двома "---"
     header_match = re.match(r'^---\s*\n(.*?)\n---\s*\n(.*)', content, re.DOTALL)
 
     if header_match:
@@ -96,27 +93,11 @@ def process_file(filepath):
         metadata = {"source": filepath, "title": os.path.basename(filepath)}
         body_raw = content
 
-    # 2. Розбиття на "сирі" чанки
-    raw_chunks = [c.strip() for c in body_raw.split(SEPARATOR) if c.strip()]
+    # Очистимо тіло від зайвих пробілів на початку/кінці, але збережемо форматування всередині
+    body_raw = body_raw.strip()
 
-    # 3. Створення фінальних чанків з перекриттям
-    final_chunks = []
-
-    for i, current_chunk in enumerate(raw_chunks):
-        if i == 0:
-            # Перший чанк не має попереднього контексту
-            final_chunks.append(current_chunk)
-        else:
-            # Отримуємо "хвіст" з історії попередніх сирих чанків (raw_chunks[:i])
-            overlap_text = get_overlap_text(raw_chunks[:i], OVERLAP_WORD_COUNT)
-
-            # Склеюємо: перекриття + пробіл + поточний чанк
-            if overlap_text:
-                chunk_with_context = f"{overlap_text} {current_chunk}"
-            else:
-                chunk_with_context = current_chunk
-
-            final_chunks.append(chunk_with_context)
+    # 2. Розбиття на чанки з перекриттям (по символах)
+    final_chunks = split_text_with_overlap(body_raw, CHUNK_SIZE, OVERLAP_SIZE)
 
     return metadata, final_chunks
 
@@ -124,7 +105,7 @@ def process_file(filepath):
 def main():
     collection = setup_chroma()
     print(f"🚀 Починаю заповнення бази з папки: {os.path.abspath(INPUT_DIR)}")
-    print(f"🔗 Розмір перекриття (overlap): {OVERLAP_WORD_COUNT} слів")
+    print(f"🔗 Чанк: {CHUNK_SIZE} симв., Перекриття: {OVERLAP_SIZE} симв.")
 
     total_files = 0
     total_chunks = 0
@@ -145,23 +126,24 @@ def main():
 
                     for i, chunk_text in enumerate(chunks):
                         chunk_id = f"{filename}_chunk_{i}"
+
+                        # Копіюємо базові метадані (title, source, type) і додаємо специфічні для чанка
                         current_metadata = metadata_base.copy()
                         current_metadata['chunk_index'] = i
-
-                        # Можна додати в метадані, що це чанк з оверлапом (для відладки)
-                        current_metadata['has_overlap'] = i > 0
+                        current_metadata['chunk_size'] = len(chunk_text)
 
                         batch_ids.append(chunk_id)
                         batch_documents.append(chunk_text)
                         batch_metadatas.append(current_metadata)
                         total_chunks += 1
 
+                        # Запис пакетами, щоб не перевантажувати пам'ять
                         if len(batch_ids) >= BATCH_SIZE:
                             collection.add(ids=batch_ids, documents=batch_documents, metadatas=batch_metadatas)
                             batch_ids = []
                             batch_documents = []
                             batch_metadatas = []
-                            print(f"💾 Записано пакет чанків...")
+                            print(f"💾 Записано проміжний пакет...")
 
                     total_files += 1
                     print(f"✅ Оброблено файл: {file} ({len(chunks)} чанків)")
@@ -169,6 +151,7 @@ def main():
                 except Exception as e:
                     print(f"❌ Помилка при обробці {file}: {e}")
 
+    # Записуємо залишки
     if batch_ids:
         collection.add(ids=batch_ids, documents=batch_documents, metadatas=batch_metadatas)
         print(f"💾 Записано фінальний пакет.")
