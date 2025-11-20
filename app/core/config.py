@@ -1,15 +1,46 @@
-from pydantic_settings import BaseSettings
+from pydantic import BaseSettings
 import os
 
+
 class Settings(BaseSettings):
-    APP_NAME: str = os.getenv("APP_NAME")
-    OLLAMA_API_URL: str = os.getenv("OLLAMA_API_URL")
-    OLLAMA_LLM_MODEL: str = os.getenv("OLLAMA_LLM_MODEL")
+    APP_NAME: str = os.getenv("APP_NAME", "A.R.T.E.M.I.D.A")
 
+    # --- OLLAMA ---
+    OLLAMA_API_URL: str = os.getenv("OLLAMA_API_URL", "http://localhost:11434")
+    OLLAMA_LLM_MODEL: str = os.getenv("LLM_MODEL", "gemma3:12b")
 
-    USE_MOCK_CONTEXT: bool = True
-    MOCK_CONTEXT_PATH: str = "data/mock_context.txt"
+    # --- CHROME_DB ---
+    CHROMA_DB_PATH: str = os.getenv("CHROMA_DB_PATH")
+    CHROMA_COLLECTION_NAME: str = os.getenv("CHROMA_COLLECTION_NAME")
+    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL")
+    N_RESULTS: int = os.getenv("N_RESULTS")
 
+    # --- CRYPTO ---
+    AES_ENCRYPTION_KEY: str = os.getenv("AES_ENCRYPTION_KEY", "change_this_to_32_bytes_key_in_production")
+    HASH_SECRET_KEY: str = os.getenv("HASH_SECRET_KEY", "default-secret")
+
+    # --- NEO4J ---
+    NEO4J_URI: str = os.getenv("NEO4J_URI", "bolt://localhost:7687")
+    NEO4J_USER: str = os.getenv("NEO4J_USER", "neo4j")
+    NEO4J_PASSWORD: str = os.getenv("NEO4J_PASSWORD", "password")
+
+    # --- ENTITY RESOLUTION (Система балів) ---
+    ENTITY_MATCH_THRESHOLD: int = 80
+
+    # Пріоритет 1: Унікальні ID (якщо пощастило і вони є)
+    WEIGHT_ID_MATCH: int = 100
+
+    # Пріоритет 2: Сім'я (Найсильніший непрямий фактор)
+    # Якщо імена родичів збігаються - це майже гарантія
+    WEIGHT_FAMILY_MATCH: int = 50
+
+    # Пріоритет 3: Регіон (Стабільний фактор)
+    WEIGHT_REGION_MATCH: int = 40
+
+    # Додатково (можна додати дату народження, якщо вона є)
+    WEIGHT_BIRTHDAY_MATCH: int = 20
+
+    
     # --- PROMPTS ---
     PROMPT_RELEVANCE_CHECK: str = """
     Ти - аналізатор запитів для антикорупційного асистента.
@@ -71,5 +102,6 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         extra = "ignore"
+
 
 settings = Settings()
