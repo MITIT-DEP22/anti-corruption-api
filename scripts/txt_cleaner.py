@@ -3,8 +3,9 @@ import re
 import shutil
 
 # --- НАЛАШТУВАННЯ ---
-INPUT_DIR = "../cache/static/"  # Папка з "брудними" txt файлами
+INPUT_DIR = "../cache/"  # Папка з "брудними" txt файлами
 OUTPUT_DIR = "../cache/clean/"  # Папка, куди збережеться результат
+RISKS_DIR = "../cache/risks"     # Цю папку просто копіюємо без очищення
 
 IGNORE_DIRS = [
     "../cache/clean",
@@ -104,63 +105,73 @@ def clean_legal_text(text):
     return "\n\n".join(merged_text)
 
 
-def process_directory(input_path_str, output_path_str, ignore_list):
+def process_directory(input_path_str, output_path_str):
     abs_input = os.path.abspath(input_path_str)
     abs_output = os.path.abspath(output_path_str)
+    abs_risks = os.path.abspath(RISKS_DIR)
 
-    # 1. Перетворюємо список ігнорування на абсолютні шляхи для коректного порівняння
-    abs_ignore_set = {os.path.abspath(p) for p in ignore_list}
+    # Перетворюємо ігноровані директорії в абсолютні шляхи
+    abs_ignore_set = {os.path.abspath(p) for p in IGNORE_DIRS}
 
-    print(f"🔎 Вхідна папка: {abs_input}")
-    print(f"💾 Вихідна папка: {abs_output}")
-    print(f"🚫 Ігноруємо шляхи: {abs_ignore_set}")
+    print(f"Вхідна папка: {abs_input}")
+    print(f"Вихідна папка: {abs_output}")
+    print(f"Папка risks (буде просто скопійована): {abs_risks}")
 
     if not os.path.exists(abs_input):
-        print(f"❌ ПОМИЛКА: Директорія {abs_input} не існує.")
+        print(f"ПОМИЛКА: Директорія {abs_input} не існує.")
         return
 
-    file_counter = 0
+    file_counter_cleaned = 0
+    file_counter_copied = 0
 
     for root, dirs, files in os.walk(abs_input):
-        # --- ВАЖЛИВО: Фільтрація папок ---
-        # os.walk дозволяє змінювати список 'dirs' на місці.
-        # Якщо видалити папку з цього списку, os.walk не піде в неї.
+        current_root_abs = os.path.abspath(root)
 
-        # Ми залишаємо тільки ті папки, повний шлях до яких НЕ входить у список ігнорування
+        # --- Пропускаємо повністю ігноровані папки ---
         dirs[:] = [d for d in dirs if os.path.abspath(os.path.join(root, d)) not in abs_ignore_set]
 
+        # --- Визначаємо, чи це папка risks (або її підпапка) ---
+        is_risks_subdir = current_root_abs.startswith(abs_risks)
+
         for file in files:
-            if file.endswith(".txt"):
-                full_input_path = os.path.join(root, file)
-                relative_path = os.path.relpath(root, abs_input)
+            if not file.endswith(".txt"):
+                continue
 
-                target_dir = os.path.join(abs_output, relative_path)
-                os.makedirs(target_dir, exist_ok=True)
-                target_file_path = os.path.join(target_dir, file)
+            full_input_path = os.path.join(root, file)
+            relative_path = os.path.relpath(root, abs_input)
+            target_dir = os.path.join(abs_output, relative_path)
+            os.makedirs(target_dir, exist_ok=True)
+            target_file_path = os.path.join(target_dir, file)
 
-                try:
+            try:
+                if is_risks_subdir:
+                    # Просто копіюємо файл як є (без будь-якої обробки)
+                    shutil.copy2(full_input_path, target_file_path)
+                    file_counter_copied += 1
+                    # print(f"Копіюємо без змін: {os.path.join(relative_path, file)}")
+                else:
+                    # Звичайна очистка
                     with open(full_input_path, 'r', encoding='utf-8') as f_in:
                         raw_content = f_in.read()
 
                     header, body = extract_header_and_body(raw_content)
                     cleaned_body = clean_legal_text(body)
 
-                    if header:
-                        final_content = f"{header}\n{cleaned_body}"
-                    else:
-                        final_content = cleaned_body
+                    final_content = f"{header}\n{cleaned_body}" if header else cleaned_body
 
                     with open(target_file_path, 'w', encoding='utf-8') as f_out:
-                        f_out.write(final_content)
+                        f_out.write(final_content.strip() + "\n")
 
-                    file_counter += 1
-                    # print(f"✅ Оброблено: {os.path.join(relative_path, file)}")
+                    file_counter_cleaned += 1
+                    # print(f"Очищено: {os.path.join(relative_path, file)}")
 
-                except Exception as e:
-                    print(f"❌ Помилка обробки {file}: {e}")
+            except Exception as e:
+                print(f"Помилка при обробці {file}: {e}")
 
-    print(f"\n🏁 Завершено. Оброблено файлів: {file_counter}")
+    print(f"\nЗавершено!")
+    print(f"   Очищено та збережено: {file_counter_cleaned} файлів")
+    print(f"   Просто скопійовано (з risks): {file_counter_copied} файлів")
 
 # --- ЗАПУСК ---
 if __name__ == "__main__":
-    process_directory(INPUT_DIR, OUTPUT_DIR, IGNORE_DIRS)
+    process_directory(INPUT_DIR, OUTPUT_DIR)

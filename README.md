@@ -71,12 +71,6 @@ Pull `risks` using [risk_parser.py](scripts/risk_parser.py)
 python3 txt_cleaner.py
 ```
 
-### Perform semantic chunking
-
-```shell
-python3 semantic_chunker.py
-```
-
 ### Fill chromadb
 
 ```shell

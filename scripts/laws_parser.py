@@ -12,7 +12,7 @@ OUTPUT_FOLDER = "../cache/laws_txt"  # Папка для збереження
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 }
-DELAY_SECONDS = 1  # Пауза між запитами (щоб не отримати бан)
+DELAY_SECONDS = 0.1  # Пауза між запитами (щоб не отримати бан)
 # Регулярний вираз для видалення службових вставок про зміни та редакцію
 CHANGES_PATTERN = re.compile(
     r"\{Із змінами, внесеними згідно з [^\}]+\}|"
