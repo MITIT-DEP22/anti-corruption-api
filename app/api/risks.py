@@ -58,7 +58,7 @@ async def run_risk_analysis(
 ) -> RiskAnalysisResponse:
     try:
         if raw_json is not None:
-            parsed = parser._parse_declaration_json(raw_json)
+            parsed = parser.parse_declaration_json(raw_json)
         elif file is not None:
             parsed = await parser.parse_document(file)
         else:

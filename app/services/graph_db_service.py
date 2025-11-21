@@ -3,6 +3,7 @@ from app.core.config import settings
 from app.schemas.risk import GraphModel, Node, Relationship
 from typing import List, Dict, Any
 
+
 class GraphDBService:
     def __init__(self):
         self.driver = GraphDatabase.driver(
@@ -52,13 +53,13 @@ class GraphDBService:
     def create_relationship_by_uuid(self, rel_type: str, from_uuid: str, to_uuid: str, props: dict):
         with self.driver.session() as session:
             # Шукаємо по UUID або EDRPOU (для компаній)
-            query = (
-                "MATCH (a), (b) "
-                "WHERE (a.uuid = $from_id OR a.edrpou = $from_id) "
-                "AND (b.uuid = $to_id OR b.edrpou = $to_id OR b.taxNumber = $to_id) "
-                f"MERGE (a)-[r:{rel_type}]->(b) "
-                "ON CREATE SET r += $props "
-            )
+            query = f"""
+    MATCH (a), (b) 
+    WHERE (a.uuid = $from_id OR a.edrpou = $from_id OR a.taxNumber = $from_id) 
+    AND (b.uuid = $to_id OR b.edrpou = $to_id OR b.taxNumber = $to_id) 
+    MERGE (a)-[r:`{rel_type}`]->(b) 
+    ON CREATE SET r += $props
+    """
             session.run(query, from_id=from_uuid, to_id=to_uuid, props=props)
 
     def analyze_risks(self, declarant_uuid: str) -> List[Dict[str, Any]]:
@@ -337,6 +338,3 @@ class GraphDBService:
             ON MATCH SET l += $props
             """
             session.run(query, uuid=uuid, props=props)
-
-
-
