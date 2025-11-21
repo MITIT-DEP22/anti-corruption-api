@@ -16,48 +16,43 @@ class LLMService:
     def __init__(self):
         self.api_url = f"{settings.OLLAMA_API_URL}/api/chat"
         self.model = settings.OLLAMA_LLM_MODEL
-
-        # Використовуємо requests Session, як у твоєму тестовому скрипті
+        # Використовуємо Session для оптимізації TCP з'єднань
         self.session = requests.Session()
 
-    def _sync_call(self, payload: dict) -> dict:
+    def _sync_request(self, messages: List[Dict[str, str]]) -> str:
         """
-        Синхронний метод, який виконує запит через requests.
-        Саме цей код працював у тебе за 4 секунди.
-        """
-        try:
-            # Таймаут 120, щоб не рвало з'єднання на довгих генераціях
-            response = self.session.post(self.api_url, json=payload, timeout=120)
-            response.raise_for_status()
-            return response.json()
-        except Exception as e:
-            logger.error(f"[LLM] Sync Request Error: {e}")
-            return {}
-
-    async def _call_llm(self, messages: List[Dict[str, str]]) -> str:
-        """
-        Асинхронна обгортка. Вона запускає синхронний requests у фоновому потоці.
+        Базовий синхронний запит через requests.
+        ПРИБРАНО параметр 'options', який викликав гальма.
         """
         payload = {
             "model": self.model,
             "messages": messages,
             "stream": False
-            # Жодних options, щоб не тригерити перезавантаження моделі
+            # options ТУТ НЕМАЄ
         }
 
-        # run_in_threadpool - магія FastAPI, яка дозволяє requests не блокувати сервер
-        data = await run_in_threadpool(self._sync_call, payload)
+        try:
+            # Таймаут 120, щоб витримати довгі генерації
+            response = self.session.post(self.api_url, json=payload, timeout=120)
+            response.raise_for_status()
 
-        if not data:
-            return "Помилка з'єднання з AI."
+            data = response.json()
 
-        # Логування часу (Ollama повертає статистику)
-        if "total_duration" in data:
-            duration = data["total_duration"] / 1e9
-            load_dur = data.get("load_duration", 0) / 1e9
-            logger.info(f"[LLM] ✅ Finished in {duration:.2f}s (Load: {load_dur:.2f}s)")
+            # Лог швидкості для контролю
+            total_dur = data.get("total_duration", 0) / 1e9
+            logger.info(f"[LLM] ✅ Finished in {total_dur:.2f}s")
 
-        return data.get("message", {}).get("content", "")
+            return data.get("message", {}).get("content", "")
+
+        except Exception as e:
+            logger.error(f"[LLM] Request Error: {e}")
+            return ""
+
+    async def _call_llm(self, messages: List[Dict[str, str]]) -> str:
+        """
+        Асинхронна обгортка для сумісності з FastAPI.
+        """
+        return await run_in_threadpool(self._sync_request, messages)
 
     def _parse_json_response(self, response_text: str, default_value: Any) -> Any:
         try:
@@ -66,12 +61,28 @@ class LLMService:
         except json.JSONDecodeError:
             return default_value
 
-    # --- Public Methods (Logic) ---
+    # =========================================================================
+    # ПОВНИЙ НАБІР МЕТОДІВ (Як було спочатку)
+    # =========================================================================
+
+    async def check_relevance_with_history(self, question: str, chat_history: List[ChatMessage]) -> Dict:
+        # Повертаємо метод перевірки релевантності
+        history_dicts = [msg.model_dump() for msg in chat_history]
+
+        messages = [{"role": "system", "content": Prompts.RELEVANCE_CHECK}]
+        messages.extend(history_dicts)
+        messages.append({"role": "user", "content": question})
+
+        response_text = await self._call_llm(messages)
+
+        return self._parse_json_response(
+            response_text,
+            default_value={"is_relevant": False, "message": "Помилка обробки запиту."}
+        )
 
     async def rewrite_query_for_retrieval(self, question: str, chat_history: List[ChatMessage]) -> str:
-        # Обмежуємо історію, щоб не ганяти зайвий трафік
-        short_history = chat_history[-2:] if chat_history else []
-        history_dicts = [msg.model_dump() for msg in short_history]
+        # Повертаємо повну історію, як ти просив
+        history_dicts = [msg.model_dump() for msg in chat_history]
 
         messages = [{"role": "system", "content": Prompts.QUERY_REWRITE}]
         messages.extend(history_dicts)
@@ -83,9 +94,7 @@ class LLMService:
     async def get_answer_with_context(self, question: str, context: str, chat_history: List[ChatMessage]) -> str:
         system_prompt = Prompts.MAIN_ANSWER_TEMPLATE.format(context=context)
 
-        # Тут беремо трохи більше історії для контексту розмови
-        limit_history = chat_history[-6:] if chat_history else []
-        history_dicts = [msg.model_dump() for msg in limit_history]
+        history_dicts = [msg.model_dump() for msg in chat_history]
 
         messages = [{"role": "system", "content": system_prompt}]
         messages.extend(history_dicts)
@@ -97,48 +106,43 @@ class LLMService:
         doc_types_str = ", ".join([f'"{k}"' for k in settings.SUPPORTED_DOCUMENTS.keys()])
         system_prompt = Prompts.DOC_TRIGGER.format(doc_types=doc_types_str)
 
-        short_history = chat_history[-2:] if chat_history else []
-        history_dicts = [msg.model_dump() for msg in short_history]
-
+        history_dicts = [msg.model_dump() for msg in chat_history]
         messages = [{"role": "system", "content": system_prompt}]
         messages.extend(history_dicts)
 
         response = await self._call_llm(messages)
+
         cleaned = response.strip().replace('"', '').replace("'", "").lower()
-
-        if ":" in cleaned:
-            cleaned = cleaned.split(":")[-1].strip()
-
-        logger.info(f"[INTENT] Detected: {cleaned}")
+        if ":" in cleaned: cleaned = cleaned.split(":")[-1].strip()
 
         if cleaned in settings.SUPPORTED_DOCUMENTS:
             return cleaned
         return None
 
-    # --- Training & Documents ---
+    # --- Training & Docs ---
+
+    async def extract_document_data(self, chat_history: List[ChatMessage], doc_type: str) -> dict:
+        history_dicts = [msg.model_dump() for msg in chat_history]
+        doc_name = settings.SUPPORTED_DOCUMENTS.get(doc_type, doc_type)
+        prompt = Prompts.DOC_EXTRACTION.format(doc_type=doc_name)
+
+        messages = [{"role": "system", "content": prompt}]
+        messages.extend(history_dicts)
+
+        resp = await self._call_llm(messages)
+        return self._parse_json_response(resp, default_value={})
 
     async def start_training_session(self, topic: str, context: str) -> tuple[str, List[Dict[str, str]]]:
-        system_prompt = Prompts.TRAINING_SIMULATOR.format(topic=topic, context=context)
-        messages = [{"role": "system", "content": system_prompt}]
+        prompt = Prompts.TRAINING_SIMULATOR.format(topic=topic, context=context)
+        msgs = [{"role": "system", "content": prompt}]
 
-        first_situation = await self._call_llm(messages)
-        messages.append({"role": "assistant", "content": first_situation})
-        return first_situation, messages
+        resp = await self._call_llm(msgs)
+        msgs.append({"role": "assistant", "content": resp})
+        return resp, msgs
 
     async def continue_training_session(self, user_answer: str, history: List[Dict[str, str]]) -> tuple[
         str, List[Dict[str, str]]]:
         history.append({"role": "user", "content": user_answer})
-        ai_response = await self._call_llm(history)
-        history.append({"role": "assistant", "content": ai_response})
-        return ai_response, history
-
-    async def extract_document_data(self, chat_history: List[ChatMessage], doc_type: str) -> dict:
-        doc_human_name = settings.SUPPORTED_DOCUMENTS.get(doc_type, doc_type)
-        full_prompt = Prompts.DOC_EXTRACTION.format(doc_type=doc_human_name)
-
-        history_dicts = [msg.model_dump() for msg in chat_history]
-        messages = [{"role": "system", "content": full_prompt}]
-        messages.extend(history_dicts)
-
-        response_text = await self._call_llm(messages)
-        return self._parse_json_response(response_text, default_value={})
+        resp = await self._call_llm(history)
+        history.append({"role": "assistant", "content": resp})
+        return resp, history
