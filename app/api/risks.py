@@ -198,7 +198,13 @@ async def run_risk_analysis(
                 risks_found.append({"type": r["type"], "details": dec})
 
         msg = "Аналіз завершено. " + ("Знайдено ризики." if risks_found else "Ризиків не виявлено.")
-        return RiskAnalysisResponse(message=msg, risks_found=risks_found)
+
+        # ЗМІНИ ТУТ: передаємо parsed (це ваші nodes та relationships) у graph_data
+        return RiskAnalysisResponse(
+            message=msg,
+            risks_found=risks_found,
+            graph_data=parsed
+        )
 
     except Exception as e:
         print(f"[ERROR Logic] {e}")

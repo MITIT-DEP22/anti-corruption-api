@@ -1,5 +1,6 @@
 from pydantic import BaseModel
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
+
 
 class NodeProperties(BaseModel):
     # Усі властивості, які можуть бути у вузлів
@@ -25,3 +26,5 @@ class GraphModel(BaseModel):
 class RiskAnalysisResponse(BaseModel):
     message: str
     risks_found: List[Dict[str, Any]] = []
+    # Додаємо це поле, щоб передати граф на фронт
+    graph_data: Optional[Dict[str, Any]] = None
