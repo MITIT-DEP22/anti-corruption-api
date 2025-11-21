@@ -1,183 +1,148 @@
-import requests
 import json
+import logging
+import requests
+from typing import List, Dict, Optional, Any
+from fastapi.concurrency import run_in_threadpool
+
 from app.core.config import settings
+from app.core.prompts import Prompts
 from app.schemas.chat import ChatMessage
-from typing import List, Dict
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 
 class LLMService:
     def __init__(self):
-        self.api_url = settings.OLLAMA_API_URL + "/api/chat"
+        self.api_url = f"{settings.OLLAMA_API_URL}/api/chat"
         self.model = settings.OLLAMA_LLM_MODEL
+        # Використовуємо Session для оптимізації TCP з'єднань
+        self.session = requests.Session()
 
-    def _call_llm(self, messages: List[Dict[str, str]]) -> str:
+    def _sync_request(self, messages: List[Dict[str, str]]) -> str:
+        """
+        Базовий синхронний запит через requests.
+        ПРИБРАНО параметр 'options', який викликав гальма.
+        """
         payload = {
             "model": self.model,
             "messages": messages,
             "stream": False
+            # options ТУТ НЕМАЄ
         }
 
-        print(f"    [LLM_CALL] Calling model '{self.model}' with {len(messages)} messages.")
-
         try:
-            response = requests.post(self.api_url, data=json.dumps(payload), timeout=60)
+            # Таймаут 120, щоб витримати довгі генерації
+            response = self.session.post(self.api_url, json=payload, timeout=120)
             response.raise_for_status()
-            response_data = response.json()
-            print(f"    [LLM_CALL] Model response received successfully.")
 
-            return response_data.get("message", {}).get("content", "Помилка: не вдалося отримати контент відповіді.")
-        except requests.exceptions.RequestException as e:
-            print(f"    [LLM_CALL] ❌ ERROR: {e}")
+            data = response.json()
 
+            # Лог швидкості для контролю
+            total_dur = data.get("total_duration", 0) / 1e9
+            logger.info(f"[LLM] ✅ Finished in {total_dur:.2f}s")
 
-    def check_relevance_with_history(self, question: str, chat_history: List[ChatMessage]) -> Dict:
-        system_prompt = settings.PROMPT_RELEVANCE_CHECK
+            return data.get("message", {}).get("content", "")
 
-        history_dicts = [msg.model_dump() for msg in chat_history]
+        except Exception as e:
+            logger.error(f"[LLM] Request Error: {e}")
+            return ""
 
-        messages = [{"role": "system", "content": system_prompt}]
-        messages.extend(history_dicts)
-        messages.append({"role": "user", "content": question})
+    async def _call_llm(self, messages: List[Dict[str, str]]) -> str:
+        """
+        Асинхронна обгортка для сумісності з FastAPI.
+        """
+        return await run_in_threadpool(self._sync_request, messages)
 
-        response_text = self._call_llm(messages)
-
-        # --- Очищення та парсинг JSON ---
+    def _parse_json_response(self, response_text: str, default_value: Any) -> Any:
         try:
-            # Часто LLM додають ```json ... ```, треба це прибрати
-            clean_json = response_text.replace("```json", "").replace("```", "").strip()
-            data = json.loads(clean_json)
-            return data
+            clean_text = response_text.replace("```json", "").replace("```", "").strip()
+            return json.loads(clean_text)
         except json.JSONDecodeError:
-            print(f"[ERROR] Failed to parse JSON relevance check: {response_text}")
-            # Fallback на випадок помилки: вважаємо релевантним, щоб не блокувати користувача,
-            # або нерелевантним зі стандартним повідомленням.
-            return {
-                "is_relevant": False,
-                "message": "Вибачте, виникла помилка обробки запиту. Спробуйте переформулювати."
-            }
+            return default_value
 
+    # =========================================================================
+    # ПОВНИЙ НАБІР МЕТОДІВ (Як було спочатку)
+    # =========================================================================
 
-    def rewrite_query_for_retrieval(self, question: str, chat_history: List[ChatMessage]) -> str:
-        system_prompt = settings.PROMPT_QUERY_REWRITE
-
-        # Конвертуємо Pydantic-об'єкти в словники
+    async def check_relevance_with_history(self, question: str, chat_history: List[ChatMessage]) -> Dict:
+        # Повертаємо метод перевірки релевантності
         history_dicts = [msg.model_dump() for msg in chat_history]
 
-        messages = [{"role": "system", "content": system_prompt}]
+        messages = [{"role": "system", "content": Prompts.RELEVANCE_CHECK}]
         messages.extend(history_dicts)
         messages.append({"role": "user", "content": question})
 
-        rewritten_query = self._call_llm(messages)
-        return rewritten_query.replace('"', '').strip()
+        response_text = await self._call_llm(messages)
 
-    def get_answer_with_context(self, question: str, context: str, chat_history: List[ChatMessage]) -> str:
-        system_prompt = settings.PROMPT_MAIN_ANSWER_TEMPLATE.format(context=context)
-
-        history_dicts = [msg.model_dump() for msg in chat_history]
-
-        messages = [{"role": "system", "content": system_prompt}]
-        messages.extend(history_dicts)
-        messages.append({"role": "user", "content": question})
-
-        return self._call_llm(messages)
-
-    def start_training_session(self, topic: str, context: str) -> tuple[str, List[Dict[str, str]]]:
-        system_prompt = settings.PROMPT_TRAINING_SIMULATOR.format(
-            topic=topic,
-            context=context
+        return self._parse_json_response(
+            response_text,
+            default_value={"is_relevant": False, "message": "Помилка обробки запиту."}
         )
 
-        messages = [{"role": "system", "content": system_prompt}]
-
-        print(f"    [TRAINING] Starting session on '{topic}' with context length: {len(context)}")
-
-        # Генеруємо першу ситуацію
-        first_situation = self._call_llm(messages)
-
-        messages.append({"role": "assistant", "content": first_situation})
-
-        return first_situation, messages
-
-    def continue_training_session(self, user_answer: str, history: List[Dict[str, str]]) -> tuple[
-        str, List[Dict[str, str]]]:
-        # Додаємо відповідь користувача в історію
-        history.append({"role": "user", "content": user_answer})
-
-        # Отримуємо реакцію тренера
-        ai_response = self._call_llm(history)
-
-        # Додаємо відповідь тренера в історію
-        history.append({"role": "assistant", "content": ai_response})
-
-        return ai_response, history
-
-    def detect_document_intent(self, chat_history: List[ChatMessage]) -> str | None:
-        """
-        Визначає, чи потрібен документ на основі діалогу.
-        Повертає slug документа або None.
-        """
-        # Формуємо список доступних типів для промпта
-        doc_types_str = ", ".join([f'"{k}"' for k in settings.SUPPORTED_DOCUMENTS.keys()])
-
-        system_prompt = settings.PROMPT_DOC_TRIGGER.format(doc_types=doc_types_str)
-
-        # Перетворюємо історію в словники (Pydantic v2)
+    async def rewrite_query_for_retrieval(self, question: str, chat_history: List[ChatMessage]) -> str:
+        # Повертаємо повну історію, як ти просив
         history_dicts = [msg.model_dump() for msg in chat_history]
 
-        messages = [{"role": "system", "content": system_prompt}]
-        messages.extend(history_dicts)  # Передаємо всю історію, щоб контекст був повним
+        messages = [{"role": "system", "content": Prompts.QUERY_REWRITE}]
+        messages.extend(history_dicts)
+        messages.append({"role": "user", "content": question})
 
-        # Викликаємо LLM
-        response = self._call_llm(messages)
+        rewritten = await self._call_llm(messages)
+        return rewritten.replace('"', '').replace("Key terms:", "").strip()
 
-        # Чистимо відповідь від можливого сміття (лапки, пробіли)
-        cleaned_response = response.strip().replace('"', '').replace("'", "").lower()
+    async def get_answer_with_context(self, question: str, context: str, chat_history: List[ChatMessage]) -> str:
+        system_prompt = Prompts.MAIN_ANSWER_TEMPLATE.format(context=context)
 
-        print(f"    [DOC_DETECT] AI suggest: '{cleaned_response}'")
-
-        # Перевіряємо, чи повернув ШІ валідний ключ із нашого конфігу
-        if cleaned_response in settings.SUPPORTED_DOCUMENTS:
-            return cleaned_response
-
-        return None
-
-    def extract_document_data(self, chat_history: List[ChatMessage], doc_type: str) -> dict:
-        """
-        Аналізує історію чату і витягує дані для заповнення шаблону документа.
-        Повертає словник (dict).
-        """
-        # Отримуємо "людську" назву документа для кращого розуміння моделлю
-        # (напр. "conflict_report" -> "Повідомлення про конфлікт інтересів")
-        # Припускаємо, що у вас є словник SUPPORTED_DOCUMENTS у settings
-        doc_human_name = settings.SUPPORTED_DOCUMENTS.get(doc_type, doc_type)
-
-        # Формуємо промпт
-        system_prompt = settings.PROMPT_DOC_EXTRACTION.format(doc_type=doc_human_name)
-
-        # Готуємо історію (Pydantic v2 використовує model_dump)
         history_dicts = [msg.model_dump() for msg in chat_history]
 
         messages = [{"role": "system", "content": system_prompt}]
         messages.extend(history_dicts)
+        messages.append({"role": "user", "content": question})
 
-        print(f"    [DOC_EXTRACT] Extracting data for: {doc_type}...")
+        return await self._call_llm(messages)
 
-        # Викликаємо LLM
-        response_text = self._call_llm(messages)
+    async def detect_document_intent(self, chat_history: List[ChatMessage]) -> Optional[str]:
+        doc_types_str = ", ".join([f'"{k}"' for k in settings.SUPPORTED_DOCUMENTS.keys()])
+        system_prompt = Prompts.DOC_TRIGGER.format(doc_types=doc_types_str)
 
-        # --- Очищення та Парсинг JSON ---
-        try:
-            # Видаляємо можливі markdown-теги, якщо модель їх додала
-            clean_json = response_text.replace("```json", "").replace("```", "").strip()
+        history_dicts = [msg.model_dump() for msg in chat_history]
+        messages = [{"role": "system", "content": system_prompt}]
+        messages.extend(history_dicts)
 
-            data = json.loads(clean_json)
-            return data
+        response = await self._call_llm(messages)
 
-        except json.JSONDecodeError:
-            print(f"[ERROR] Failed to parse JSON from LLM. Raw response: {response_text}")
-            # Повертаємо пустий словник або словник з помилкою, щоб docxtpl не впав
-            return {
-                "description": "Автоматичне заповнення не вдалося. Будь ласка, заповніть вручну.",
-                "recipient": "________________",
-                "sender_name": "________________"
-            }
+        cleaned = response.strip().replace('"', '').replace("'", "").lower()
+        if ":" in cleaned: cleaned = cleaned.split(":")[-1].strip()
+
+        if cleaned in settings.SUPPORTED_DOCUMENTS:
+            return cleaned
+        return None
+
+    # --- Training & Docs ---
+
+    async def extract_document_data(self, chat_history: List[ChatMessage], doc_type: str) -> dict:
+        history_dicts = [msg.model_dump() for msg in chat_history]
+        doc_name = settings.SUPPORTED_DOCUMENTS.get(doc_type, doc_type)
+        prompt = Prompts.DOC_EXTRACTION.format(doc_type=doc_name)
+
+        messages = [{"role": "system", "content": prompt}]
+        messages.extend(history_dicts)
+
+        resp = await self._call_llm(messages)
+        return self._parse_json_response(resp, default_value={})
+
+    async def start_training_session(self, topic: str, context: str) -> tuple[str, List[Dict[str, str]]]:
+        prompt = Prompts.TRAINING_SIMULATOR.format(topic=topic, context=context)
+        msgs = [{"role": "system", "content": prompt}]
+
+        resp = await self._call_llm(msgs)
+        msgs.append({"role": "assistant", "content": resp})
+        return resp, msgs
+
+    async def continue_training_session(self, user_answer: str, history: List[Dict[str, str]]) -> tuple[
+        str, List[Dict[str, str]]]:
+        history.append({"role": "user", "content": user_answer})
+        resp = await self._call_llm(history)
+        history.append({"role": "assistant", "content": resp})
+        return resp, history

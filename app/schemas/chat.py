@@ -12,7 +12,7 @@ class QuestionRequest(BaseModel):
 class AnswerResponse(BaseModel):
     answer: str
     chat_id: str
-    sources: List[str] = [],
+    sources: List[str] = []
     context: str = ""
 
     document_suggestion: Optional[str] = None
