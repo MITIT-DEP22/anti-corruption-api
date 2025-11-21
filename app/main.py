@@ -1,81 +1,98 @@
-# main.py
+import logging
+import sys
 import requests
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.api import chat, analysis, reports, training, risks, documents, nazk
+
+from app.api import chat, documents, training, risks, nazk
 from app.core.config import settings
 
+# --- 1. Налаштування Логування ---
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=[logging.StreamHandler(sys.stdout)]
+)
+logger = logging.getLogger(__name__)
 
-# --- Функція для перевірки з'єднання з Ollama ---
+
+# --- 2. Допоміжні функції ---
 def check_ollama_connection():
-    print("\n--- Checking Ollama Service Connection ---")
+    """Перевірка доступності LLM сервісу при старті."""
+    logger.info("🔌 Checking Ollama Service Connection...")
     try:
-        # Формуємо базовий URL з налаштувань
-        base_url = settings.OLLAMA_API_URL.split("/api")[0]
+        base_url = settings.OLLAMA_API_URL
 
-        # Робимо запит до Ollama, щоб перевірити, чи він живий
-        response = requests.get(base_url, timeout=3)
-        response.raise_for_status()
+        # 1. Перевірка статусу сервера
+        requests.get(base_url, timeout=3)
 
-        # Перевіримо, чи є завантажені моделі
-        models_response = requests.get(f"{base_url}/api/tags")
-        models = models_response.json().get("models", [])
+        # 2. Перевірка наявності моделі
+        models_resp = requests.get(f"{base_url}/api/tags", timeout=3)
+        models = [m['name'] for m in models_resp.json().get("models", [])]
 
-        print("✅ Ollama service is available.")
-        if any(m['name'].startswith(settings.OLLAMA_LLM_MODEL) for m in models):
-            print(f"Model '{settings.OLLAMA_LLM_MODEL}' is available.")
+        logger.info("✅ Ollama service is ONLINE.")
+
+        if any(settings.OLLAMA_LLM_MODEL in m for m in models):
+            logger.info(f"✅ Model '{settings.OLLAMA_LLM_MODEL}' is ready.")
         else:
-            print(
-                f"⚠️ WARNING: Model '{settings.OLLAMA_LLM_MODEL}' not found in Ollama. Available models: {[m['name'] for m in models]}")
-            print(f"   Please run 'ollama pull {settings.OLLAMA_LLM_MODEL}'")
+            logger.warning(f"⚠️ Model '{settings.OLLAMA_LLM_MODEL}' NOT FOUND. Available: {models}")
+            logger.warning(f"Run: `ollama pull {settings.OLLAMA_LLM_MODEL}`")
 
     except requests.exceptions.RequestException as e:
-        print("❌ ERROR: Could not connect to Ollama service.")
-        print(f"   Please ensure Ollama is running at '{settings.OLLAMA_API_URL}'")
-        print(f"   Error details: {e}")
-    print("----------------------------------------\n")
+        logger.error(f"❌ ERROR: Ollama is unreachable at {settings.OLLAMA_API_URL}. Details: {e}")
 
 
-# --- Основна частина додатку ---
+# --- 3. Життєвий цикл (Startup/Shutdown) ---
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # --- STARTUP ---
+    logger.info("🚀 Starting A.R.T.E.M.I.D.A System...")
+    logger.info(f"🔧 Configuration: Model={settings.OLLAMA_LLM_MODEL}")
 
-app = FastAPI(title="Асистент 'ARTEMIDA'")
+    check_ollama_connection()
 
-# origins = [
-#     "http://localhost",
-#     "http://localhost:3000",
-# ]
+    # Тут можна додати ініціалізацію DB або RAG
 
+    yield
+
+    # --- SHUTDOWN ---
+    logger.info("🛑 System Shutting Down...")
+
+
+# --- 4. Ініціалізація додатку ---
+app = FastAPI(
+    title=settings.APP_NAME,
+    version="1.0.0",
+    lifespan=lifespan
+)
+
+# --- 5. Middleware (CORS) ---
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    # allow_origins=origins, # <-- Для реального продукту краще вказати конкретні
+    allow_origins=["*"],  # Для продакшену замініть на список доменів
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-
-# --- Логування при старті ---
-@app.on_event("startup")
-def startup_event():
-    print("=" * 50)
-    print("🚀 Starting ARTEMIDA AI Assistant API...")
-    print(f"   - LLM Model in use: {settings.OLLAMA_LLM_MODEL}")
-    print(f"   - Ollama API URL:   {settings.OLLAMA_API_URL}")
-    print("=" * 50)
-    check_ollama_connection()
-
-
-# Підключення роутерів
+# --- 6. Роутери ---
+# Підключаємо лише ті, що вже працюють або в процесі розробки
 app.include_router(chat.router, prefix="/chat", tags=["Chat"])
-app.include_router(training.router, prefix="/training", tags=["Training Simulation"])
-
-app.include_router(risks.router, prefix="/risks", tags=["Risk Analysis"])
 app.include_router(documents.router, prefix="/documents", tags=["Documents"])
+app.include_router(training.router, prefix="/training", tags=["Training Simulation"])
+app.include_router(risks.router, prefix="/risks", tags=["Risk Analysis"])
+app.include_router(nazk.router, prefix="/nazk", tags=["NAZK Integration"])
 
-app.include_router(nazk.router, prefix="/nazk")
-# ... інші роутери
+
+# TODO
+# app.include_router(analysis.router, ...) # Розкоментуй, коли буде готово
+
 
 @app.get("/", tags=["Root"])
 def read_root():
-    return {"message": "API 'ВАРТОВИЙ' працює!"}
+    return {
+        "system": settings.APP_NAME,
+        "status": "active",
+        "docs": "/docs"
+    }
