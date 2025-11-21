@@ -1,4 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi.params import Body
+from typing import Optional
+
 from app.services.llm_service import LLMService
 from app.services.parser_service import ParserService
 from app.services.crypto_service import CryptoService
@@ -10,71 +13,57 @@ import re
 
 router = APIRouter()
 
-
+# --- Dependency Getters ---
 def get_llm_service(): return LLMService()
-
-
 def get_parser_service(llm: LLMService = Depends(get_llm_service)): return ParserService(llm)
-
-
 def get_crypto_service(): return CryptoService()
-
-
 def get_graph_db_service(): return GraphDBService()
 
-
+# --- Helper Functions ---
 def normalize(text: str) -> str:
     if not text: return ""
     return re.sub(r'[^a-zA-Zа-яА-ЯіІїЇєЄґҐ0-9]', '', str(text)).lower()
-
 
 def is_valid(val: str) -> bool:
     if not val or len(str(val)) < 2: return False
     bad = ["конфіденційн", "незастосов", "невідомо", "none", "null"]
     return not any(b in str(val).lower() for b in bad)
 
-
 def calculate_score(new_hashes: dict, cand_props: dict, new_family: set, cand_family: list) -> int:
-    """
-    new_hashes: {region_hash, nazk_id_hash...}
-    new_family: set of hashes (родичі з нового файлу)
-    cand_family: list of hashes (родичі з бази)
-    """
     score = 0
-
     # 1. ID (100 балів)
     if new_hashes.get("nazk_id") and new_hashes["nazk_id"] == cand_props.get("nazk_id_hash"): return 100
     if new_hashes.get("taxNumber") and new_hashes["taxNumber"] == cand_props.get("tax_hash"): return 100
-
     # 2. REGION (40 балів)
     if new_hashes.get("region") and new_hashes["region"] == cand_props.get("region_hash"):
         score += settings.WEIGHT_REGION_MATCH
-
     # 3. FAMILY (50 балів)
-    # Перевіряємо перетин хешів родичів
     if cand_family:
         cand_fam_set = set(cand_family)
         intersection = new_family.intersection(cand_fam_set)
         if len(intersection) > 0:
-            # Знайдено хоча б одного спільного родича (напр. дружину)
             score += settings.WEIGHT_FAMILY_MATCH
-
     # 4. BIRTHDAY (20 балів)
     if new_hashes.get("birthday") and new_hashes["birthday"] == cand_props.get("birthday_hash"):
         score += settings.WEIGHT_BIRTHDAY_MATCH
-
     return score
 
-
-@router.post("/analysis", response_model=RiskAnalysisResponse)
-async def analyze_declaration(
-        file: UploadFile = File(...),
-        parser: ParserService = Depends(get_parser_service),
-        crypto: CryptoService = Depends(get_crypto_service),
-        db: GraphDBService = Depends(get_graph_db_service)
-):
+# --- CORE LOGIC (Не залежить від FastAPI Depends) ---
+async def run_risk_analysis(
+    parser: ParserService,
+    crypto: CryptoService,
+    db: GraphDBService,
+    raw_json: Optional[dict] = None,
+    file: Optional[UploadFile] = None
+) -> RiskAnalysisResponse:
     try:
-        parsed = await parser.parse_document(file)
+        if raw_json is not None:
+            parsed = parser._parse_declaration_json(raw_json)
+        elif file is not None:
+            parsed = await parser.parse_document(file)
+        else:
+            raise ValueError("No input data provided")
+
         nodes = parsed.get("nodes", [])
 
         # --- ПІДГОТОВКА СІМ'Ї (Для скорингу) ---
@@ -85,7 +74,7 @@ async def analyze_declaration(
                 if fam_name:
                     current_file_family_hashes.add(crypto.hash_data(fam_name))
 
-        id_map = {}  # Мапа: ID з JSON -> UUID в Базі
+        id_map = {}
         declarant_uuid = None
 
         for node in nodes:
@@ -93,15 +82,11 @@ async def analyze_declaration(
             ntype = node["type"]
             node_uuid = None
 
-            # -----------------------------------------------------------------
-            # 1. ДЕКЛАРАНТ (Складна логіка з пошуком та балами)
-            # -----------------------------------------------------------------
+            # 1. ДЕКЛАРАНТ
             if ntype == "Person" and props.get("role") == "Declarant":
-                # 1. Search Key
                 full_name = normalize(props.get("full_name", ""))
                 search_key = crypto.hash_data(full_name)
 
-                # 2. Attr Hashes
                 attr_hashes = {}
                 if is_valid(props.get("region")):
                     attr_hashes["region"] = crypto.hash_data(normalize(props["region"]))
@@ -112,17 +97,14 @@ async def analyze_declaration(
                 if is_valid(props.get("birthday")):
                     attr_hashes["birthday"] = crypto.hash_data(normalize(props["birthday"]))
 
-                # 3. Пошук та Скоринг
                 candidates = db.find_candidates_by_key(search_key)
                 best_uuid = None
                 max_score = 0
 
                 if candidates:
-                    print(f"[MATCH] Analyzing {len(candidates)} candidates for {props.get('full_name')}")
                     for cand in candidates:
                         db_fam = cand.get("family_hashes", [])
                         score = calculate_score(attr_hashes, cand, current_file_family_hashes, db_fam)
-
                         if score > max_score:
                             max_score = score
 
@@ -134,15 +116,12 @@ async def analyze_declaration(
                                 break
 
                 if best_uuid:
-                    print(f"[DECISION] MERGE (Score: {max_score})")
                     node_uuid = best_uuid
                 else:
                     node_uuid = str(uuid.uuid4())
-                    print(f"[DECISION] CREATE NEW {node_uuid}")
 
                 declarant_uuid = node_uuid
 
-                # 4. Підготовка даних для збереження
                 db_props = {
                     "uuid": node_uuid,
                     "search_key": search_key,
@@ -158,56 +137,37 @@ async def analyze_declaration(
                         db_props[k] = crypto.encrypt(str(v))
 
                 db.upsert_person(node_uuid, db_props)
-
-                # Мапінг для Декларанта
                 id_map["1"] = node_uuid
                 if props.get("taxNumber"): id_map[props.get("taxNumber")] = node_uuid
 
-            # -----------------------------------------------------------------
-            # 2. КОМПАНІЇ (Ключ - ЄДРПОУ)
-            # -----------------------------------------------------------------
+            # 2. КОМПАНІЇ
             elif ntype == "Company":
                 edrpou = props.get("edrpou")
                 if is_valid(edrpou):
                     enc = {"edrpou": edrpou}
                     if props.get("name"): enc["name"] = crypto.encrypt(props["name"])
-
                     db.upsert_company(edrpou, enc)
                     id_map[edrpou] = edrpou
 
-            # -----------------------------------------------------------------
-            # 3. ВСЕ ІНШЕ: Активи, Борги, Треті особи, Сім'я
-            #    Використовуємо стабільні ID від Парсера для уникнення дублікатів
-            # -----------------------------------------------------------------
+            # 3. ВСЕ ІНШЕ
             else:
-                # Шукаємо ID, який передав Парсер
-                # asset_id -> для майна
-                # liability_id -> для боргів
-                # taxNumber -> для третіх осіб (там лежить хеш імені)
                 parser_id = props.get("asset_id") or props.get("liability_id") or props.get("taxNumber")
-
-                # Якщо парсер дав ID - використовуємо його. Якщо ні - генеруємо новий.
                 if parser_id:
                     node_uuid = parser_id
                 else:
                     node_uuid = str(uuid.uuid4())
 
-                # Шифруємо властивості
                 enc = {"uuid": node_uuid}
                 for k, v in props.items():
                     if is_valid(str(v)): enc[k] = crypto.encrypt(str(v))
 
-                # Зберігаємо у відповідну таблицю (Label)
                 if ntype == "Asset":
                     db.upsert_asset(node_uuid, enc)
                 elif ntype == "Liability":
-                    # Метод, який ми додали в GraphDBService
                     db.upsert_liability(node_uuid, enc)
                 else:
-                    # Це Person (Третя особа або Сім'я)
                     db.upsert_person(node_uuid, enc)
 
-                # Зберігаємо мапінг для зв'язків
                 if parser_id:
                     id_map[parser_id] = node_uuid
 
@@ -215,12 +175,9 @@ async def analyze_declaration(
         for r in parsed.get("relationships", []):
             f_key = r["from_key"]
             t_key = r["to_key"]
-
-            # Отримуємо UUID з мапи або використовуємо ключ як є (якщо це вже UUID)
             f_uuid = id_map.get(f_key) or f_key
             t_uuid = id_map.get(t_key) or t_key
 
-            # Декларант ("1") завжди мапиться на declarant_uuid
             if f_key == "1" and declarant_uuid: f_uuid = declarant_uuid
             if t_key == "1" and declarant_uuid: t_uuid = declarant_uuid
 
@@ -244,9 +201,38 @@ async def analyze_declaration(
         return RiskAnalysisResponse(message=msg, risks_found=risks_found)
 
     except Exception as e:
-        print(f"[ERROR] {e}")
+        print(f"[ERROR Logic] {e}")
         import traceback
-        traceback.print_exc()  # Допоможе бачити повний стек помилки в консолі
+        traceback.print_exc()
+        raise e  # Прокидаємо помилку вище
+    finally:
+        # Важливо: закриваємо сесію тут, або контролюємо ззовні.
+        # В даному випадку краще не закривати тут драйвер повністю, якщо він shared,
+        # але метод db.close() в вашому коді закриває ДРАЙВЕР, що може бути погано для подальших запитів.
+        # Зазвичай драйвер живе весь час життя додатку.
+        # Якщо db створюється на кожен запит - тоді ОК.
+        pass
+
+
+# --- ENDPOINT ---
+@router.post("/analysis", response_model=RiskAnalysisResponse)
+async def analyze_declaration_endpoint(
+        file: UploadFile = File(...),
+        raw_json: dict = Body(None),
+        parser: ParserService = Depends(get_parser_service),
+        crypto: CryptoService = Depends(get_crypto_service),
+        db: GraphDBService = Depends(get_graph_db_service)
+):
+    try:
+        # Викликаємо чисту логіку, передаючи сервіси
+        return await run_risk_analysis(
+            parser=parser,
+            crypto=crypto,
+            db=db,
+            raw_json=raw_json,
+            file=file
+        )
+    except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
-        db.close()
+        db.close() # Закриваємо з'єднання тут

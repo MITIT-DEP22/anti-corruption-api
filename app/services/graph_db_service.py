@@ -73,6 +73,9 @@ class GraphDBService:
             business = session.execute_read(self._check_business_ownership, declarant_uuid)
             risks.extend(business)
 
+            ngo_risks = session.execute_read(self._check_ngo_risk, declarant_uuid)
+            risks.extend(ngo_risks)
+
             # 3. Сімейний конфлікт: Сім'я отримує дохід від компанії, де декларант працює або володіє
             family_risks = session.execute_read(self._check_family_conflict, declarant_uuid)
             risks.extend(family_risks)
@@ -100,13 +103,60 @@ class GraphDBService:
 
     @staticmethod
     def _check_business_ownership(tx, uuid: str):
-        """Декларант має частку в компанії (ризик порушення ст. 25 про сумісництво)."""
-        query = """
-        MATCH (p:Person {uuid: $uuid})
-        MATCH (p)-[r:OWNS_COMPANY_SHARE]->(c:Company)
-        RETURN c.name as company_name, r.percent as percent, "Business Ownership: Public official owns company" as risk_type
         """
+        Перевіряє володіння корпоративними правами.
+        ВИКЛЮЧЕННЯ: Благодійні організації (БО) та Громадські організації (ГО).
+        Володіння ними дозволено, якщо декларант не здійснює управління (директор).
+        """
+        query = """
+            MATCH (p:Person {uuid: $uuid})
+            MATCH (p)-[r:OWNS_COMPANY_SHARE]->(c:Company)
+            // Фільтруємо неприбуткові організації за назвою або правовою формою
+            WHERE NOT (
+                toLower(c.name) CONTAINS 'благодійн' OR 
+                toLower(c.name) CONTAINS 'фонд' OR 
+                toLower(c.name) CONTAINS 'громадськ' OR 
+                toLower(c.legal_form) CONTAINS 'благодійн' OR
+                toLower(c.legal_form) CONTAINS 'громадськ'
+            )
+            RETURN c.name as company_name, 
+                   r.percent as percent, 
+                   "Business Ownership: Public official owns profit-seeking company" as risk_type
+            """
         return [{"type": r["risk_type"], "details": dict(r)} for r in tx.run(query, uuid=uuid)]
+
+    @staticmethod
+    def _check_ngo_risk(tx, uuid: str):
+        """
+        ОКРЕМА ПЕРЕВІРКА: Благодійні/Громадські організації.
+        Це НЕ порушення ст. 25, але може бути конфліктом інтересів,
+        якщо мер виділяє кошти своєму ж фонду.
+        """
+        query = """
+            MATCH (p:Person {uuid: $uuid})
+            MATCH (p)-[r:OWNS_COMPANY_SHARE|IS_MEMBER_OF]->(c:Company)
+            WHERE (
+                toLower(c.name) CONTAINS 'благодійн' OR 
+                toLower(c.name) CONTAINS 'фонд' OR 
+                toLower(c.name) CONTAINS 'громадськ' OR
+                toLower(c.legal_form) CONTAINS 'благодійн'
+            )
+            // Перевіряємо, чи є декларант КЕРІВНИКОМ (Директор, Голова) - це заборонено
+            OPTIONAL MATCH (p)-[role:WORKS_AT]->(c)
+            WITH p, c, r, role
+            RETURN c.name as company_name,
+                   c.edrpou as edrpou,
+                   CASE 
+                     WHEN role IS NOT NULL THEN "Prohibited Management: Official manages NGO/Charity"
+                     ELSE "NGO Affiliation: Founder/Member (Potential Conflict of Interest)"
+                   END as risk_type,
+                   CASE 
+                     WHEN role IS NOT NULL THEN "Critical"
+                     ELSE "Info/Warning"
+                   END as risk_level
+            """
+        return [{"type": r["risk_type"], "details": dict(r), "level": r["risk_level"]} for r in
+                tx.run(query, uuid=uuid)]
 
     @staticmethod
     def _check_family_conflict(tx, uuid: str):
@@ -155,6 +205,115 @@ class GraphDBService:
         return [{"type": "Shared Asset", "details": r} for r in tx.run(query, uuid=uuid)]
 
     @staticmethod
+    def _check_procurement_conflict(tx, uuid: str):
+        query = """
+        MATCH (p:Person {uuid: $uuid})-[:WORKS_AT|OWNS_COMPANY_SHARE|BENEFICIARY_OWNER]->(c:Company)
+        MATCH (c)-[:WON_TENDER]->(org:Organization)
+        MATCH (p)-[:WORKS_AT]->(org)
+        RETURN c.name as company, org.name as organization,
+               "Procurement Conflict: Company of declarant won tenders in declarant's institution" as risk_type
+        """
+        return [{"type": r["risk_type"], "details": dict(r)} for r in tx.run(query, uuid=uuid)]
+
+    @staticmethod
+    def _check_family_owned_companies(tx, uuid: str):
+        query = """
+        MATCH (p:Person {uuid: $uuid})-[:FAMILY_MEMBER]->(fam:Person)
+        MATCH (fam)-[:OWNS_COMPANY_SHARE|BENEFICIARY_OWNER]->(c:Company)
+        RETURN fam.full_name as relative, c.name as company,
+               "Hidden Ownership: Family member owns business potentially linked to declarant" as risk_type
+        """
+        return [{"type": r["risk_type"], "details": dict(r)} for r in tx.run(query, uuid=uuid)]
+
+    @staticmethod
+    def _check_multiple_jobs(tx, uuid: str):
+        query = """
+        MATCH (p:Person {uuid: $uuid})-[:WORKS_AT]->(c:Company)
+        WITH p, collect(c) as jobs
+        WHERE size(jobs) > 1
+        RETURN jobs, "Multiple Jobs: Potential violation of Art.25 (incompatible second job)" as risk_type
+        """
+        return [{"type": r["risk_type"], "details": dict(r)} for r in tx.run(query, uuid=uuid)]
+
+    @staticmethod
+    def _check_assets_vs_income(tx, uuid: str):
+        query = """
+        MATCH (p:Person {uuid: $uuid})
+        OPTIONAL MATCH (p)-[:RECEIVED_INCOME]->(i:Income)
+        OPTIONAL MATCH (p)-[:OWNS_ASSET]->(a:Asset)
+        WITH p,
+             sum(toInteger(i.amount)) as total_income,
+             sum(toInteger(a.value)) as assets_value
+        WHERE assets_value > total_income * 3   // коефіцієнт гнучкий
+        RETURN total_income, assets_value,
+               "Wealth Mismatch: Assets exceed income" as risk_type
+        """
+        return [{"type": r["risk_type"], "details": dict(r)} for r in tx.run(query, uuid=uuid)]
+
+    @staticmethod
+    def _check_gifts_from_subordinates(tx, uuid: str):
+        query = """
+        MATCH (boss:Person {uuid: $uuid})<-[:REPORTS_TO]-(sub:Person)
+        MATCH (sub)-[inc:RECEIVED_INCOME]->(boss)
+        WHERE toLower(inc.type) CONTAINS 'подар'
+        RETURN sub.full_name as subordinate, inc.amount as amount,
+               "Gift from subordinate: Prohibited gift relationship" as risk_type
+        """
+        return [{"type": r["risk_type"], "details": dict(r)} for r in tx.run(query, uuid=uuid)]
+
+    @staticmethod
+    def _check_state_enterprise_conflict(tx, uuid: str):
+        query = """
+        MATCH (p:Person {uuid: $uuid})-[:RECEIVED_INCOME]->(c:Company)
+        MATCH (p)-[:INFLUENCES]->(c)  // Наприклад: куратор/регулятор
+        RETURN c.name as company,
+               "Influence Conflict: Income from company overseen by declarant" as risk_type
+        """
+        return [{"type": r["risk_type"], "details": dict(r)} for r in tx.run(query, uuid=uuid)]
+
+    @staticmethod
+    def _check_suspicious_loans(tx, uuid: str):
+        query = """
+        MATCH (p:Person {uuid: $uuid})<-[:GAVE_LOAN]-(lender:Person)
+        WHERE NOT (p)-[:FAMILY_MEMBER]-(lender)
+        RETURN lender.full_name as lender,
+               "Suspicious Loan: Large loan from non-family person" as risk_type
+        """
+        return [{"type": r["risk_type"], "details": dict(r)} for r in tx.run(query, uuid=uuid)]
+
+    @staticmethod
+    def _check_minor_assets(tx, uuid: str):
+        query = """
+        MATCH (p:Person {uuid: $uuid})-[:FAMILY_MEMBER]->(child:Person)
+        WHERE child.age < 18
+        MATCH (child)-[:OWNS_ASSET]->(a:Asset)
+        RETURN child.full_name as child, a.address as asset,
+               "Minor Asset: Expensive assets owned by minor child" as risk_type
+        """
+        return [{"type": r["risk_type"], "details": dict(r)} for r in tx.run(query, uuid=uuid)]
+
+    @staticmethod
+    def _check_previous_ownership(tx, uuid: str):
+        query = """
+        MATCH (p:Person {uuid: $uuid})-[old:OWNED_COMPANY_SHARE]->(c:Company)
+        MATCH (fam:Person)-[:FAMILY_MEMBER]->(p)
+        MATCH (fam)-[:RECEIVED_INCOME]->(c)
+        RETURN c.name as company, fam.full_name as relative,
+               "Proxy Ownership: Family receives income from company previously owned by declarant" as risk_type
+        """
+        return [{"type": r["risk_type"], "details": dict(r)} for r in tx.run(query, uuid=uuid)]
+
+    @staticmethod
+    def _check_undeclared_use_of_property(tx, uuid: str):
+        query = """
+        MATCH (p:Person {uuid: $uuid})-[:USES_ASSET]->(a:Asset)
+        WHERE NOT (p)-[:OWNS_ASSET]->(a)
+        RETURN a.address as asset,
+               "Undeclared Use: Asset used but not declared as owned or rented" as risk_type
+        """
+        return [{"type": r["risk_type"], "details": dict(r)} for r in tx.run(query, uuid=uuid)]
+
+    @staticmethod
     def _check_large_family_income(tx, uuid: str):
         """
         Шукає випадки, коли член сім'ї отримує понад 1 000 000 одиниць доходу
@@ -178,3 +337,4 @@ class GraphDBService:
             ON MATCH SET l += $props
             """
             session.run(query, uuid=uuid, props=props)
+

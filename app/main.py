@@ -2,7 +2,7 @@
 import requests
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.api import chat, analysis, reports, training, risks
+from app.api import chat, analysis, reports, training, risks, nazk
 from app.core.config import settings
 
 
@@ -72,7 +72,7 @@ app.include_router(training.router, prefix="/training", tags=["Training Simulati
 
 app.include_router(risks.router, prefix="/risks", tags=["Risk Analysis"]) # Новий роутер
 
-
+app.include_router(nazk.router, prefix="/nazk")
 # ... інші роутери
 
 @app.get("/", tags=["Root"])

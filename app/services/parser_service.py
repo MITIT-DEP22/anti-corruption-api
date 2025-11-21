@@ -22,7 +22,12 @@ class ParserService:
         text_seed = "".join(str(arg).strip().lower() for arg in args)
         return str(uuid.uuid5(uuid.NAMESPACE_DNS, text_seed))
 
-    async def parse_document(self, file: UploadFile) -> dict:
+    async def parse_document(self, file: UploadFile = None, raw_json: dict = None) -> dict:
+        if raw_json is not None:
+            # Прямо з НАЗК — вже маємо JSON
+            print("[PARSER] Parsing raw JSON from NAZK registry")
+            return self._parse_declaration_json(raw_json)
+
         print(f"[PARSER] Processing file: {file.filename}")
         content = await file.read()
         filename = file.filename.lower()
