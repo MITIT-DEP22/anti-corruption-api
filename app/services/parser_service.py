@@ -83,61 +83,88 @@ class ParserService:
     # --- MAIN PARSING LOGIC ---
 
     def _parse_declaration_json(self, raw_data: dict) -> dict:
+        """
+        Головний метод-оркестратор.
+        """
         nodes = []
         relationships = []
 
-        # Отримуємо корінь даних
-        data = raw_data.get("data", raw_data)
-        print(f"[PARSER] Steps found: {list(data.keys())}")
-
-        # === 1. ІНІЦІАЛІЗАЦІЯ ГЛОБАЛЬНИХ ЗМІННИХ ДЛЯ ЦЬОГО ФАЙЛУ ===
-        # Це виправляє помилку з third_party_cache
+        # Контекстні змінні для зв'язування сутностей в межах одного файлу
         person_map = {}
         third_party_cache = {}
 
-        # Функція-помічник тепер доступна для ВСІХ кроків
-        def resolve_owner_key(right_data: dict) -> str:
-            # 1. Перевірка на Декларанта/Сім'ю
-            owner_id = str(right_data.get("rightBelongs", ""))
-            if owner_id in person_map:
-                return person_map[owner_id]
+        # Отримуємо корінь даних
+        data = raw_data.get("data", raw_data)
+        # print(f"[PARSER] Steps found: {list(data.keys())}")
 
-            # 2. Перевірка на Третю особу
-            ua_lastname = right_data.get("ua_lastname")
-            if ua_lastname:
-                full_name = f"{ua_lastname} {right_data.get('ua_firstname', '')} {right_data.get('ua_middlename', '')}".strip()
-                p_key = self._generate_stable_id("person_ext", full_name)
+        # Викликаємо методи для кожного кроку
+        self._parse_step_1_declarant(data, raw_data, nodes, relationships, person_map)
+        self._parse_step_2_family(data, nodes, relationships, person_map)
+        self._parse_step_3_real_estate(data, nodes, relationships, person_map, third_party_cache)
+        self._parse_step_4_unfinished(data, nodes, relationships, person_map, third_party_cache)
+        self._parse_step_6_vehicles(data, nodes, relationships, person_map, third_party_cache)
+        self._parse_step_8_corp_rights(data, nodes, relationships, person_map)
+        self._parse_step_9_beneficiary(data, nodes, relationships, person_map)
+        self._parse_step_11_incomes(data, nodes, relationships, person_map, third_party_cache)
+        self._parse_step_13_liabilities(data, nodes, relationships, person_map)
+        self._parse_step_16_memberships(data, nodes, relationships, person_map)
 
-                if full_name not in third_party_cache:
-                    nodes.append({
-                        "type": "Person",
-                        "properties": {
-                            "full_name": full_name,
-                            "role": "Third Party Owner",
-                            "taxNumber": p_key
-                        }
-                    })
-                    third_party_cache[full_name] = p_key
-                return p_key
+        return {"nodes": nodes, "relationships": relationships}
 
-            # 3. Перевірка на Компанію
-            ua_company_name = right_data.get("ua_company_name")
-            if ua_company_name:
-                comp_code = self._get_safe_str(right_data.get("ua_company_code"))
-                comp_key = comp_code if comp_code else self._generate_stable_id("comp_ext", ua_company_name)
+    # =========================================================================
+    # ДОПОМІЖНІ МЕТОДИ
+    # =========================================================================
 
-                if comp_key not in third_party_cache:
-                    nodes.append({
-                        "type": "Company",
-                        "properties": {"name": ua_company_name, "edrpou": comp_key}
-                    })
-                    third_party_cache[comp_key] = comp_key
-                return comp_key
-            return None
+    def _resolve_owner_key(self, right_data: dict, nodes: list, person_map: dict, third_party_cache: dict) -> str:
+        """
+        Визначає власника права (Декларант/Сім'я, Третя особа або Компанія).
+        Додає нові ноди (Person/Company), якщо це третя особа.
+        """
+        # 1. Перевірка на Декларанта/Сім'ю
+        owner_id = str(right_data.get("rightBelongs", ""))
+        if owner_id in person_map:
+            return person_map[owner_id]
 
-        # ============================================================
+        # 2. Перевірка на Третю особу
+        ua_lastname = right_data.get("ua_lastname")
+        if ua_lastname:
+            full_name = f"{ua_lastname} {right_data.get('ua_firstname', '')} {right_data.get('ua_middlename', '')}".strip()
+            p_key = self._generate_stable_id("person_ext", full_name)
 
-        # --- STEP 1: ДЕКЛАРАНТ ---
+            if full_name not in third_party_cache:
+                nodes.append({
+                    "type": "Person",
+                    "properties": {
+                        "full_name": full_name,
+                        "role": "Third Party Owner",
+                        "taxNumber": p_key
+                    }
+                })
+                third_party_cache[full_name] = p_key
+            return p_key
+
+        # 3. Перевірка на Компанію
+        ua_company_name = right_data.get("ua_company_name")
+        if ua_company_name:
+            comp_code = self._get_safe_str(right_data.get("ua_company_code"))
+            comp_key = comp_code if comp_code else self._generate_stable_id("comp_ext", ua_company_name)
+
+            if comp_key not in third_party_cache:
+                nodes.append({
+                    "type": "Company",
+                    "properties": {"name": ua_company_name, "edrpou": comp_key}
+                })
+                third_party_cache[comp_key] = comp_key
+            return comp_key
+
+        return None
+
+    # =========================================================================
+    # STEP PARSERS
+    # =========================================================================
+
+    def _parse_step_1_declarant(self, data: dict, raw_data: dict, nodes: list, relationships: list, person_map: dict):
+        """STEP 1: Інформація про декларанта"""
         step_1 = data.get("step_1", {})
         decl_info = step_1.get("data", step_1) if isinstance(step_1, dict) else {}
 
@@ -181,10 +208,13 @@ class ParserService:
                 "properties": {"position": self._get_safe_str(decl_info.get("workPost"))}
             })
 
-        # --- STEP 2: ЧЛЕНИ СІМ'Ї ---
+    def _parse_step_2_family(self, data: dict, nodes: list, relationships: list, person_map: dict):
+        """STEP 2: Члени сім'ї"""
         step_2 = data.get("step_2", {})
         family_list = step_2.get("data", []) if isinstance(step_2, dict) else []
         if isinstance(family_list, dict): family_list = []
+
+        declarant_key = person_map.get("1")  # Ключ декларанта вже в мапі
 
         for mem in family_list:
             mem_name = f"{mem.get('lastname', '')} {mem.get('firstname', '')} {mem.get('middlename', '')}".strip()
@@ -206,17 +236,18 @@ class ParserService:
                     "relation": mem.get("subjectRelation", "relative")
                 }
             })
-            relationships.append({
-                "type": "FAMILY_MEMBER",
-                "from_key": tax_number,
-                "to_key": mem_tax,
-                "properties": {"relation": mem.get("subjectRelation")}
-            })
 
-            # Видалили визначення resolve_owner_key і third_party_cache звідси,
-            # бо вони вже оголошені вище.
+            if declarant_key:
+                relationships.append({
+                    "type": "FAMILY_MEMBER",
+                    "from_key": declarant_key,
+                    "to_key": mem_tax,
+                    "properties": {"relation": mem.get("subjectRelation")}
+                })
 
-        # --- STEP 3: НЕРУХОМІСТЬ ---
+    def _parse_step_3_real_estate(self, data: dict, nodes: list, relationships: list, person_map: dict,
+                                  third_party_cache: dict):
+        """STEP 3: Нерухомість"""
         step_3 = data.get("step_3", {})
         assets = step_3.get("data", []) if isinstance(step_3, dict) else []
         if isinstance(assets, dict): assets = []
@@ -236,8 +267,7 @@ class ParserService:
             })
 
             for right in asset.get("rights", []):
-                # Тут resolve_owner_key тепер працює, бо він оголошений на початку
-                owner_key = resolve_owner_key(right)
+                owner_key = self._resolve_owner_key(right, nodes, person_map, third_party_cache)
                 if owner_key:
                     relationships.append({
                         "type": "OWNS_ASSET",
@@ -249,13 +279,14 @@ class ParserService:
                         }
                     })
 
-        # --- STEP 4: НЕЗАВЕРШЕНЕ БУДІВНИЦТВО ---
+    def _parse_step_4_unfinished(self, data: dict, nodes: list, relationships: list, person_map: dict,
+                                 third_party_cache: dict):
+        """STEP 4: Незавершене будівництво"""
         step_4 = data.get("step_4", {})
         unfin_assets = step_4.get("data", []) if isinstance(step_4, dict) else []
         if isinstance(unfin_assets, dict): unfin_assets = []
 
         for asset in unfin_assets:
-            # Для недобудов теж бажано стабільний ID
             desc_str = f"{asset.get('city', '')}{asset.get('objectType', '')}"
             asset_id = self._generate_stable_id("unfinished", desc_str)
 
@@ -269,7 +300,7 @@ class ParserService:
                 }
             })
             for right in asset.get("rights", []):
-                owner_key = resolve_owner_key(right)
+                owner_key = self._resolve_owner_key(right, nodes, person_map, third_party_cache)
                 if owner_key:
                     relationships.append({
                         "type": "OWNS_ASSET",
@@ -277,7 +308,9 @@ class ParserService:
                         "properties": {"status": "Unfinished"}
                     })
 
-        # --- STEP 6: ТРАНСПОРТ ---
+    def _parse_step_6_vehicles(self, data: dict, nodes: list, relationships: list, person_map: dict,
+                               third_party_cache: dict):
+        """STEP 6: Транспорт"""
         step_6 = data.get("step_6", {})
         vehicles = step_6.get("data", []) if isinstance(step_6, dict) else []
         if isinstance(vehicles, dict): vehicles = []
@@ -285,7 +318,6 @@ class ParserService:
         for car in vehicles:
             vin = self._get_safe_str(car.get("object_identificationNumber"))
             desc = f"{car.get('brand', '')} {car.get('model', '')} {car.get('graduationYear')}".strip()
-            # Якщо є VIN - це ідеальний ID, якщо ні - генеруємо з опису
             asset_id = vin if vin else self._generate_stable_id("vehicle", desc)
 
             nodes.append({
@@ -300,7 +332,7 @@ class ParserService:
             })
 
             for right in car.get("rights", []):
-                owner_key = resolve_owner_key(right)
+                owner_key = self._resolve_owner_key(right, nodes, person_map, third_party_cache)
                 if owner_key:
                     relationships.append({
                         "type": "OWNS_ASSET",
@@ -309,7 +341,8 @@ class ParserService:
                         "properties": {"type": right.get("ownershipType")}
                     })
 
-        # --- STEP 8: КОРПОРАТИВНІ ПРАВА ---
+    def _parse_step_8_corp_rights(self, data: dict, nodes: list, relationships: list, person_map: dict):
+        """STEP 8: Корпоративні права"""
         step_8 = data.get("step_8", {})
         corp_rights = step_8.get("data", []) if isinstance(step_8, dict) else []
         if isinstance(corp_rights, dict): corp_rights = []
@@ -318,7 +351,7 @@ class ParserService:
             edrpou = self._get_safe_str(cr.get("corporate_rights_company_code"))
             name = cr.get("name", "Unknown Company")
 
-            if edrpou:  # Якщо є код, додаємо компанію
+            if edrpou:
                 nodes.append({
                     "type": "Company",
                     "properties": {"name": name, "edrpou": edrpou}
@@ -333,7 +366,8 @@ class ParserService:
                             "properties": {"percent": right.get("percent-ownership", "0")}
                         })
 
-        # --- STEP 9: БЕНЕФІЦІАР ---
+    def _parse_step_9_beneficiary(self, data: dict, nodes: list, relationships: list, person_map: dict):
+        """STEP 9: Бенефіціар"""
         step_9 = data.get("step_9", {})
         beneficiaries = step_9.get("data", []) if isinstance(step_9, dict) else []
         if isinstance(beneficiaries, dict): beneficiaries = []
@@ -355,14 +389,18 @@ class ParserService:
                         "properties": {}
                     })
 
-        # --- STEP 11: ДОХОДИ ---
+    def _parse_step_11_incomes(self, data: dict, nodes: list, relationships: list, person_map: dict,
+                               third_party_cache: dict):
+        """STEP 11: Доходи"""
         step_11 = data.get("step_11", {})
         incomes = step_11.get("data", []) if isinstance(step_11, dict) else []
         if isinstance(incomes, dict): incomes = []
 
+        declarant_key = person_map.get("1")
+
         for inc in incomes:
             receiver_id = str(inc.get("person_who_care", [{}])[0].get("person", "1"))
-            receiver_key = person_map.get(receiver_id, tax_number)
+            receiver_key = person_map.get(receiver_id, declarant_key)
 
             inc_type = inc.get("objectType", "")
             amount = inc.get("sizeIncome", "0")
@@ -378,9 +416,10 @@ class ParserService:
                 src_code = self._get_safe_str(src.get("source_ua_company_code"))
                 src_citizen = src.get("source_citizen", "")
 
+                source_key = None
+
                 if src_citizen == "Громадянин України":
                     person_source_key = self._generate_stable_id("src_human", src_name)
-                    # ТУТ БУЛА ПОМИЛКА. Тепер third_party_cache доступний.
                     if person_source_key not in third_party_cache:
                         nodes.append({
                             "type": "Person",
@@ -409,13 +448,13 @@ class ParserService:
                     "properties": {"amount": amount, "type": inc_type}
                 })
 
-        # --- STEP 13: ФІНАНСОВІ ЗОБОВ'ЯЗАННЯ ---
+    def _parse_step_13_liabilities(self, data: dict, nodes: list, relationships: list, person_map: dict):
+        """STEP 13: Фінансові зобов'язання"""
         step_13 = data.get("step_13", {})
         liabilities = step_13.get("data", []) if isinstance(step_13, dict) else []
         if isinstance(liabilities, dict): liabilities = []
 
         for liab in liabilities:
-            # Стабільний ID для боргу
             desc = f"{liab.get('objectType')}{liab.get('sizeObligation')}{liab.get('currency')}"
             liab_id = self._generate_stable_id("liability", desc)
 
@@ -449,10 +488,13 @@ class ParserService:
                     "to_key": creditor_edrpou
                 })
 
-        # --- STEP 16: ЧЛЕНСТВО ---
+    def _parse_step_16_memberships(self, data: dict, nodes: list, relationships: list, person_map: dict):
+        """STEP 16: Членство в організаціях"""
         step_16 = data.get("step_16", {})
         orgs = step_16.get("data", {}).get("part_org", [])
-        if isinstance(orgs, dict): orgs = []  # Захист
+        if isinstance(orgs, dict): orgs = []
+
+        declarant_key = person_map.get("1")
 
         for org in orgs:
             code = self._get_safe_str(org.get("reestrCode"))
@@ -463,11 +505,11 @@ class ParserService:
                 "type": "Company",
                 "properties": {"name": name, "edrpou": org_key, "type": "NGO"}
             })
-            relationships.append({
-                "type": "MEMBER_OF",
-                "from_key": tax_number,
-                "to_key": org_key,
-                "properties": {"role": org.get("objectType")}
-            })
 
-        return {"nodes": nodes, "relationships": relationships}
+            if declarant_key:
+                relationships.append({
+                    "type": "MEMBER_OF",
+                    "from_key": declarant_key,
+                    "to_key": org_key,
+                    "properties": {"role": org.get("objectType")}
+                })

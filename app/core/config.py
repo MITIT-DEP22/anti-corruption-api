@@ -5,6 +5,8 @@ import os
 class Settings(BaseSettings):
     APP_NAME: str = os.getenv("APP_NAME", "A.R.T.E.M.I.D.A")
 
+    ENABLE_ENCRYPTION: bool = False  # ← просто вмикач
+
     # --- OLLAMA ---
     OLLAMA_API_URL: str = os.getenv("OLLAMA_API_URL", "http://localhost:11434")
     OLLAMA_LLM_MODEL: str = os.getenv("LLM_MODEL", "gemma3:12b")
