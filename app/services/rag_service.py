@@ -1,28 +1,31 @@
 import logging
-import chromadb
 from chromadb.utils import embedding_functions
 from typing import List, Tuple, Optional, Dict
 
 from app.core.config import settings
+from app.core.dependencies import db_client
 
 logger = logging.getLogger(__name__)
 
 
 class RAGService:
     def __init__(self):
-        logger.info(f"[RAG] Initializing RAG Service. Path: {settings.CHROMA_DB_PATH}")
+        logger.info(f"[RAG] Initializing RAG Service. Using shared ChromaDB client.")
+
+        # --- Перевірка, чи клієнт був ініціалізований при старті додатку ---
+        if db_client is None:
+            logger.critical("[RAG] CRITICAL ERROR: ChromaDB client is not initialized!")
+            self.collection = None
+            return
 
         try:
-            # Ініціалізація функції ембедінгів (може зайняти час при першому запуску для завантаження моделі)
+            # Ініціалізація функції ембедінгів
             self.emb_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
                 model_name=settings.EMBEDDING_MODEL
             )
 
-            # Підключення до бази
-            self.client = chromadb.PersistentClient(path=settings.CHROMA_DB_PATH)
-
-            # Отримуємо колекцію (або створюємо, щоб не впасти з помилкою, якщо її ще немає)
-            self.collection = self.client.get_or_create_collection(
+            # Отримуємо колекцію з глобального клієнта
+            self.collection = db_client.get_or_create_collection(
                 name=settings.CHROMA_COLLECTION_NAME,
                 embedding_function=self.emb_fn
             )
@@ -31,7 +34,6 @@ class RAGService:
 
         except Exception as e:
             logger.error(f"[RAG] CRITICAL ERROR during initialization: {e}")
-            # Можна підняти помилку далі, щоб зупинити запуск, або залишити сервіс в напівробочому стані
             self.collection = None
 
     def search_context(self, query: str, n_results: int = settings.N_RESULTS) -> Tuple[str, List[str]]:
