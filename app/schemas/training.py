@@ -1,11 +1,12 @@
+import uuid
 from typing import Optional
 from pydantic import BaseModel, Field
 
 class TrainingRequest(BaseModel):
-    chat_id: Optional[str] = Field(None, description="Якщо пусто - починаємо нову сесію. Якщо є - відповідаємо.")
-    user_message: Optional[str] = Field(None, description="Відповідь користувача (обов'язково, якщо є chat_id)")
+    session_id: Optional[uuid.UUID] = Field(None, description="Якщо пусто - починаємо нову сесію. Якщо є - продовжуємо існуючу.")
+    user_message: Optional[str] = Field(None, description="Відповідь користувача (обов'язково, якщо є session_id)")
     topic: Optional[str] = Field("Випадкова тема", description="Тема тренування (тільки для старту)")
 
 class TrainingResponse(BaseModel):
     message: str
-    chat_id: str
+    session_id: uuid.UUID

@@ -1,6 +1,21 @@
-version: '3.8'  # Цей рядок можна видалити, як просить Docker, але це не критично
+version: '3.8'
 
 services:
+  postgres:
+    image: postgres:15
+    container_name: artemida_postgres_db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - custom_net
+    restart: always
+
   neo4j:
     image: neo4j:5
     container_name: artemida_neo4j_db
@@ -12,15 +27,15 @@ services:
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
       NEO4J_server_default__listen__address: 0.0.0.0
-    # Додаємо прив'язку до нашої мережі
     networks:
       - custom_net
 
-# Створюємо власну мережу з конкретним діапазоном
+volumes:
+  postgres_data:
+
 networks:
   custom_net:
     driver: bridge
     ipam:
       config:
-        # Використовуємо нестандартний діапазон, наприклад 172.28.x.x
         - subnet: 172.28.0.0/16

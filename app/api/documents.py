@@ -6,12 +6,13 @@ from functools import lru_cache
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
 from docxtpl import DocxTemplate
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.schemas.documents import DocumentGenerateRequest
 from app.services.llm_service import LLMService
-# Імпорт змінної з пам'яті (Тимчасове рішення для MVP, в продакшені - БД)
-from app.api.chat import chat_histories
+from app.services.chat_service import ChatService
+from app.api.deps import get_db
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -25,6 +26,8 @@ os.makedirs(TEMP_DIR, exist_ok=True)
 def get_llm_service():
     return LLMService()
 
+def get_chat_service(db: Session = Depends(get_db)):
+    return ChatService(db)
 
 def cleanup_file(path: str):
     """Видаляє файл після відправки користувачу."""
@@ -40,15 +43,16 @@ def cleanup_file(path: str):
 async def generate_document(
         request: DocumentGenerateRequest,
         background_tasks: BackgroundTasks,
-        llm_service: LLMService = Depends(get_llm_service)
+        llm_service: LLMService = Depends(get_llm_service),
+        chat_service: ChatService = Depends(get_chat_service)
 ):
     logger.info(f"[DOCS] Request to generate '{request.doc_type}' for chat {request.chat_id}")
 
-    # 1. Валідація сесії
-    history = chat_histories.get(request.chat_id)
+    # 1. Get chat history from DB
+    history = chat_service.get_chat_history(request.chat_id)
     if not history:
-        logger.warning(f"[DOCS] Chat ID {request.chat_id} not found.")
-        raise HTTPException(status_code=404, detail="Chat session not found")
+        logger.warning(f"[DOCS] Chat ID {request.chat_id} not found or history is empty.")
+        raise HTTPException(status_code=404, detail="Chat session not found or has no messages")
 
     # 2. Валідація типу документа та шляху
     template_filename = settings.DOCUMENT_TEMPLATES.get(request.doc_type)
@@ -64,7 +68,7 @@ async def generate_document(
 
     # 3. Екстракція даних через LLM
     # Передаємо історію діалогу, щоб AI витягнув ПІБ, дати, факти
-    context_data = llm_service.extract_document_data(history, request.doc_type)
+    context_data = await llm_service.extract_document_data(history, request.doc_type)
     logger.info(f"[DOCS] Extracted data: {context_data}")
 
     # 4. Генерація DOCX
