@@ -55,55 +55,29 @@ The project uses environment variables for configuration. A `.env.example` file 
     ```
 
 2.  **Edit the `.env` file:**
-    Open the newly created `.env` file and adjust the values as needed. Here are the key variables:
-
-    ```ini
-    APP_NAME="A.R.T.E.M.I.D.A"
-
-    ENABLE_ENCRYPTION=False # Set to True to enable encryption
-
-    # Ollama Configuration
-    OLLAMA_API_URL="http://localhost:11434"
-    OLLAMA_LLM_MODEL="gemma3:12b"
-
-    # ChromaDB Configuration
-    CHROMA_DB_PATH="./chroma_db"
-    CHROMA_COLLECTION_NAME="documents"
-    EMBEDDING_MODEL="all-MiniLM-L6-v2"
-    N_RESULTS=3
-
-    # Security Keys (CHANGE THESE IN PRODUCTION!)
-    AES_ENCRYPTION_KEY="change_this_to_32_bytes_key_in_production"
-    HASH_SECRET_KEY="default-secret"
-
-    # Neo4j Configuration
-    NEO4J_URI="bolt://localhost:7687"
-    NEO4J_USER="neo4j"
-    NEO4J_PASSWORD="password"
-
-    TEMPLATES_DIR="app/templates"
-    ```
-
-    **Important:** For production environments, ensure `AES_ENCRYPTION_KEY` and `HASH_SECRET_KEY` are strong, randomly generated values.
+    Open the newly created `.env` file and adjust the values as needed. Pay special attention to `OLLAMA_API_URL` to point to your external Ollama instance, and database credentials.
 
 ### Running the Application
 
-#### 1. Start Dependent Services (Ollama, Neo4j)
+#### 1. Start Dependent Services (PostgreSQL, Neo4j)
 
-The project relies on Ollama for LLM functionalities and Neo4j for the graph database. These can be easily started using Docker Compose.
+The project relies on PostgreSQL for the primary database and Neo4j for the graph database. These can be easily started using Docker Compose.
 
 ```bash
-docker compose up -d neo4j ollama
+docker compose up -d
 ```
 
-*   **Note:** Ensure you have the `gemma3:12b` model pulled in Ollama. If it's not available, the application startup will issue a warning. You can pull it manually:
-    ```bash
-    docker exec -it ollama ollama pull gemma3:12b
-    ```
+### Database Initialization
+
+Before the first run, you need to apply the database migrations to create all the necessary tables.
+
+```bash
+alembic upgrade head
+```
 
 #### 2. Run the FastAPI Application
 
-Once your dependent services are running, start the FastAPI application using Uvicorn:
+Once your dependent services are running and the database is initialized, start the FastAPI application using Uvicorn:
 
 ```bash
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
@@ -132,6 +106,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     && rm -rf /var/lib/apt/lists/*
 
+# Copy alembic config and versions
+COPY alembic.ini .
+COPY alembic/ ./alembic/
+
 # Copy the requirements file into the container
 COPY requirements.txt .
 
@@ -139,13 +117,13 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy the rest of the application code into the container
-COPY . .
+COPY ./app ./app
 
 # Expose the port the app runs on
 EXPOSE 8000
 
-# Define environment variable
-ENV PYTHONUNBUFFERED 1
+# Apply migrations
+RUN alembic upgrade head
 
 # Run the application using uvicorn
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
@@ -159,29 +137,29 @@ Update your `docker-compose.yml` to include your FastAPI application as a servic
 version: '3.8'
 
 services:
+  postgres:
+    image: postgres:15
+    container_name: artemida_postgres_db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    restart: always
+
   neo4j:
-    image: neo4j:latest
-    hostname: neo4j
+    image: neo4j:5
+    container_name: artemida_neo4j_db
     ports:
       - "7474:7474"
       - "7687:7687"
     volumes:
       - ./neo4j/data:/data
-      - ./neo4j/logs:/logs
     environment:
-      - NEO4J_AUTH=${NEO4J_USER}/${NEO4J_PASSWORD}
-      - NEO4J_dbms_memory_heap_max__size=2G
-      - NEO4J_dbms_memory_pagecache_size=1G
-    restart: always
-
-  ollama:
-    image: ollama/ollama:latest
-    hostname: ollama
-    ports:
-      - "11434:11434"
-    volumes:
-      - ./ollama/models:/root/.ollama
-    command: ["ollama", "serve"]
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
     restart: always
 
   api:
@@ -193,25 +171,27 @@ services:
     env_file:
       - ./.env
     environment:
-      # Override specific variables if needed, or ensure they're loaded from .env
-      - OLLAMA_API_URL=http://ollama:11434 # Point to ollama service in docker network
-      - NEO4J_URI=bolt://neo4j:7687       # Point to neo4j service in docker network
-      # Adjust paths inside the container for persistent data and templates
+      # Point to other services in the docker network
+      - NEO4J_URI=bolt://neo4j:7687
+      - POSTGRES_HOST=postgres
+      # Adjust paths inside the container if needed
       - CHROMA_DB_PATH=/app/chroma_db
-      - TEMPLATES_DIR=/app/app/templates
     volumes:
       - ./chroma_db:/app/chroma_db # Persist ChromaDB data
       - ./cache:/app/cache         # Persist cache data
     depends_on:
+      - postgres
       - neo4j
-      - ollama
     restart: always
+
+volumes:
+  postgres_data:
 ```
 
 To deploy with the extended `docker-compose.yml`:
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
-This will build your FastAPI application image, and start all services (Neo4j, Ollama, and your FastAPI API) in detached mode.
+This will build your FastAPI application image, and start all services (PostgreSQL, Neo4j, and your FastAPI API) in detached mode.
