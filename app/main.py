@@ -5,12 +5,15 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-import chromadb
+import logging
+import sys
+import httpx
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import chat, documents, training, risks, nazk
 from app.core.config import settings
-from app.core import dependencies
-
 
 # --- 1. Налаштування Логування ---
 logging.basicConfig(
@@ -54,13 +57,9 @@ async def lifespan(app: FastAPI):
     logger.info("🚀 Starting A.R.T.E.M.I.D.A System...")
     logger.info(f"🔧 Configuration: Model={settings.OLLAMA_LLM_MODEL}")
 
-    # --- ChromaDB Initialization ---
-    logger.info("📦 Initializing ChromaDB client...")
-    dependencies.db_client = chromadb.PersistentClient(path=settings.CHROMA_DB_PATH)
-    logger.info("✅ ChromaDB client initialized.")
-
-
     await check_ollama_connection()
+
+    # Тут можна додати ініціалізацію DB або RAG
 
     yield
 

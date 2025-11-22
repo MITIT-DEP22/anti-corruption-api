@@ -35,6 +35,7 @@ async def ask_question(
     chat_id = request.chat_id if request.chat_id else str(uuid.uuid4())
     history = chat_histories.get(chat_id, [])
 
+
     logger.info(f"--- REQUEST [{chat_id}] ---")
 
     # 1. Relevance Check (Твій оригінальний крок)
