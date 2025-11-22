@@ -1,6 +1,6 @@
 import logging
 import sys
-import requests
+import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,18 +18,18 @@ logger = logging.getLogger(__name__)
 
 
 # --- 2. Допоміжні функції ---
-def check_ollama_connection():
+async def check_ollama_connection():
     """Перевірка доступності LLM сервісу при старті."""
     logger.info("🔌 Checking Ollama Service Connection...")
     try:
         base_url = settings.OLLAMA_API_URL
+        async with httpx.AsyncClient() as client:
+            # 1. Перевірка статусу сервера
+            await client.get(base_url, timeout=3)
 
-        # 1. Перевірка статусу сервера
-        requests.get(base_url, timeout=3)
-
-        # 2. Перевірка наявності моделі
-        models_resp = requests.get(f"{base_url}/api/tags", timeout=3)
-        models = [m['name'] for m in models_resp.json().get("models", [])]
+            # 2. Перевірка наявності моделі
+            models_resp = await client.get(f"{base_url}/api/tags", timeout=3)
+            models = [m['name'] for m in models_resp.json().get("models", [])]
 
         logger.info("✅ Ollama service is ONLINE.")
 
@@ -39,7 +39,7 @@ def check_ollama_connection():
             logger.warning(f"⚠️ Model '{settings.OLLAMA_LLM_MODEL}' NOT FOUND. Available: {models}")
             logger.warning(f"Run: `ollama pull {settings.OLLAMA_LLM_MODEL}`")
 
-    except requests.exceptions.RequestException as e:
+    except httpx.RequestError as e:
         logger.error(f"❌ ERROR: Ollama is unreachable at {settings.OLLAMA_API_URL}. Details: {e}")
 
 
@@ -50,7 +50,7 @@ async def lifespan(app: FastAPI):
     logger.info("🚀 Starting A.R.T.E.M.I.D.A System...")
     logger.info(f"🔧 Configuration: Model={settings.OLLAMA_LLM_MODEL}")
 
-    check_ollama_connection()
+    await check_ollama_connection()
 
     # Тут можна додати ініціалізацію DB або RAG
 

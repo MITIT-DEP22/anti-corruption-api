@@ -1,8 +1,7 @@
 import json
 import logging
-import requests
+import httpx
 from typing import List, Dict, Optional, Any
-from fastapi.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.prompts import Prompts
@@ -16,43 +15,38 @@ class LLMService:
     def __init__(self):
         self.api_url = f"{settings.OLLAMA_API_URL}/api/chat"
         self.model = settings.OLLAMA_LLM_MODEL
-        # Використовуємо Session для оптимізації TCP з'єднань
-        self.session = requests.Session()
+        self.client = httpx.AsyncClient()
 
-    def _sync_request(self, messages: List[Dict[str, str]]) -> str:
+    async def _call_llm(self, messages: List[Dict[str, str]]) -> str:
         """
-        Базовий синхронний запит через requests.
-        ПРИБРАНО параметр 'options', який викликав гальма.
+        Асинхронний запит через httpx.
         """
         payload = {
             "model": self.model,
             "messages": messages,
             "stream": False
-            # options ТУТ НЕМАЄ
         }
 
         try:
-            # Таймаут 120, щоб витримати довгі генерації
-            response = self.session.post(self.api_url, json=payload, timeout=120)
+            response = await self.client.post(self.api_url, json=payload, timeout=120)
             response.raise_for_status()
 
             data = response.json()
 
-            # Лог швидкості для контролю
             total_dur = data.get("total_duration", 0) / 1e9
             logger.info(f"[LLM] ✅ Finished in {total_dur:.2f}s")
 
             return data.get("message", {}).get("content", "")
 
-        except Exception as e:
+        except httpx.HTTPStatusError as e:
+            logger.error(f"[LLM] HTTP Error: {e.response.status_code} - {e.response.text}")
+            return ""
+        except httpx.RequestError as e:
             logger.error(f"[LLM] Request Error: {e}")
             return ""
-
-    async def _call_llm(self, messages: List[Dict[str, str]]) -> str:
-        """
-        Асинхронна обгортка для сумісності з FastAPI.
-        """
-        return await run_in_threadpool(self._sync_request, messages)
+        except Exception as e:
+            logger.error(f"[LLM] Unexpected Error: {e}")
+            return ""
 
     def _parse_json_response(self, response_text: str, default_value: Any) -> Any:
         try:
