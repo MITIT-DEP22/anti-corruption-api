@@ -214,46 +214,140 @@ class ParserService:
                     "properties": {"relation": mem.get("subjectRelation")}
                 })
 
-    # --- STEP 3: REAL ESTATE ---
     def _parse_step_3_real_estate(self, data, nodes, relationships, person_map, third_party_cache):
         step_3 = data.get("step_3", {})
-        assets = step_3.get("data", []) if isinstance(step_3, dict) else []
-        if isinstance(assets, dict): assets = []
+        assets = step_3.get("data", [])
+
+        # Захист, якщо прийшов словник замість списку (трапляється в порожніх деклараціях)
+        if isinstance(assets, dict):
+            assets = []
+
+        COUNTRY_MAP = {
+            "1": "Україна",
+            "40": "Велика Британія",
+            "380": "Італія",
+            "196": "Кіпр",
+            "268": "Грузія",
+            "724": "Іспанія",
+            "840": "США",
+            "250": "Франція",
+            "792": "Туреччина"
+        }
 
         for asset in assets:
             try:
-                # 1. Визначаємо ЩО ЦЕ (Object Type)
-                # Якщо тип "Інше", обов'язково беремо уточнення з otherObjectType (наприклад, "Машиномісце-гараж")
-                obj_type = asset.get("objectType", "Real Estate")
-                if obj_type == "Інше":
-                    obj_type = self._get_safe_str(asset.get("otherObjectType")) or "Інше"
+                # --- 1. Визначення ТИПУ ОБ'ЄКТА (Object Type) ---
+                # Якщо "Інше", шукаємо уточнення в otherObjectType
+                raw_type = asset.get("objectType", "Real Estate")
+                if raw_type == "Інше":
+                    # Наприклад: "Машиномісце-гараж", "Паркомісце"
+                    obj_type = self._get_safe_str(asset.get("otherObjectType"))
+                    if not obj_type:
+                        obj_type = "Інше"
+                else:
+                    obj_type = raw_type
 
+                # --- 2. Формування АДРЕСИ (Address) ---
+                # Чистимо від сміття типу "[Не застосовується]"
+                loc_parts = []
+                city = self._get_safe_str(asset.get("city"))
+                region = self._get_safe_str(asset.get("region"))
+                country_code = str(asset.get("country", ""))
+
+                # Обробка країни
+                if country_code and country_code != "1":
+                    # Шукаємо назву в словнику, якщо немає - лишаємо "Країна: код"
+                    country_name = COUNTRY_MAP.get(country_code, f"Країна (код {country_code})")
+                    loc_parts.append(country_name)
+
+                # Додаємо регіон, якщо це не сміття
+                if region and "застосовується" not in region.lower() and "конфіденційна" not in region.lower():
+                    loc_parts.append(region)
+
+                # Додаємо місто, якщо це не сміття
+                if city and "застосовується" not in city.lower() and "конфіденційна" not in city.lower():
+                    loc_parts.append(city)
+
+                # Якщо після всіх перевірок адреса порожня (все приховано), пишемо заглушку
+                if not loc_parts:
+                    if country_code == "1":
+                        address_display = "Україна (адреса прихована)"
+                    else:
+                        address_display = "За кордоном (адреса прихована)"
+                else:
+                    address_display = ", ".join(loc_parts)
+
+                # --- 3. Створення вузла ASSET ---
                 area = str(asset.get("totalArea", "")).replace(",", ".")
-                city = self._get_safe_str(asset.get("city")) or "Unknown Location"
-                unique_str = f"{obj_type}_{area}_{asset.get('owningDate', '')}_{asset.get('iteration', '')}"
+                owning_date = asset.get("owningDate", "")
+                cost = self._get_safe_str(asset.get("cost_date_assessment"))
+
+                # Генеруємо унікальний ID. Використовуємо iteration, якщо є, бо це унікальний ID запису в реєстрі,
+                # або комбінацію полів.
+                unique_str = f"{obj_type}_{area}_{owning_date}_{address_display}"
+                if asset.get("iteration"):
+                    unique_str += f"_{asset.get('iteration')}"
+
                 asset_id = self._generate_stable_id("asset", unique_str)
 
-                nodes.append({"type": "Asset", "properties": {
-                    "asset_id": asset_id, "type": obj_type, "area": area, "address": city,
-                    "cost": self._get_safe_str(asset.get("cost_date_assessment"))
-                }})
+                nodes.append({
+                    "type": "Asset",
+                    "properties": {
+                        "asset_id": asset_id,
+                        "type": obj_type,
+                        "area": area,
+                        "address": address_display,
+                        "cost": cost,
+                        "owning_date": owning_date
+                    }
+                })
 
-                for right in asset.get("rights", []):
+                # --- 4. Обробка ПРАВ (Rights & Ownership) ---
+                rights = asset.get("rights", [])
+                for right in rights:
+                    # Визначаємо ХТО (person_map або third_party)
+                    # Цей метод (_resolve_owner_key) має повертати ID вузла Person або Company
                     owner_key = self._resolve_owner_key(right, nodes, person_map, third_party_cache)
-                    if owner_key:
-                        # 2. Визначаємо ЯК ВОЛОДІЮТЬ (Ownership Type)
-                        # Тут обробляємо "Лісхолд", "Місце реєстрації" тощо
-                        final_ownership = self._resolve_ownership(right)
 
+                    if owner_key:
+                        # Визначаємо ЯКЕ ПРАВО (Ownership Type)
+                        ownership_type = right.get("ownershipType", "")
+                        other_ownership = self._get_safe_str(right.get("otherOwnership"))
+
+                        # Логіка нормалізації назви права
+                        final_ownership = ownership_type
+
+                        # Якщо це "Інше право..." або "Право користування", беремо деталі
+                        if "Інше" in ownership_type or "користування" in ownership_type.lower():
+                            if other_ownership:
+                                final_ownership = other_ownership
+
+                        # Очищення специфічних термінів з вашого JSON
+                        final_ownership_lower = final_ownership.lower()
+                        if "лісхолд" in final_ownership_lower or "leashold" in final_ownership_lower:
+                            final_ownership = "Leasehold"
+                        elif "місце реєстрації" in final_ownership_lower:
+                            final_ownership = "Registration Place"
+                        elif "оренда" in final_ownership_lower:
+                            final_ownership = "Rent"
+
+                        # Визначаємо відсоток (в JSON ключ саме 'percentownership', без дефіса)
+                        percent = str(right.get("percentownership", "100")).replace(",", ".")
+
+                        # Створюємо зв'язок
                         relationships.append({
-                            "type": self._get_rel_type("OWNS_ASSET"),
-                            "from_key": owner_key, "to_key": asset_id,
+                            "type": "OWNS_ASSET",
+                            "from_key": owner_key,
+                            "to_key": asset_id,
                             "properties": {
-                                "type": final_ownership,
-                                "percent": str(right.get("percent-ownership", "100")).replace(",", ".")
+                                "type": final_ownership,  # Наприклад: "Власність", "Leasehold", "Registration Place"
+                                "percent": percent
                             }
                         })
-            except Exception:
+
+            except Exception as e:
+                # Бажано логувати помилку, але не зупиняти весь процес
+                print(f"Error parsing asset step 3: {e}")
                 continue
 
     # --- STEP 4: UNFINISHED ---

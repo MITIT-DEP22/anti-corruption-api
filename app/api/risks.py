@@ -13,21 +13,31 @@ import re
 
 router = APIRouter()
 
+
 # --- Dependency Getters ---
 def get_llm_service(): return LLMService()
+
+
 def get_parser_service(llm: LLMService = Depends(get_llm_service)): return ParserService(llm)
+
+
 def get_crypto_service(): return CryptoService()
+
+
 def get_graph_db_service(): return GraphDBService()
+
 
 # --- Helper Functions ---
 def normalize(text: str) -> str:
     if not text: return ""
     return re.sub(r'[^a-zA-Zа-яА-ЯіІїЇєЄґҐ0-9]', '', str(text)).lower()
 
+
 def is_valid(val: str) -> bool:
     if not val or len(str(val)) < 2: return False
     bad = ["конфіденційн", "незастосов", "невідомо", "none", "null"]
     return not any(b in str(val).lower() for b in bad)
+
 
 def calculate_score(new_hashes: dict, cand_props: dict, new_family: set, cand_family: list) -> int:
     score = 0
@@ -48,13 +58,14 @@ def calculate_score(new_hashes: dict, cand_props: dict, new_family: set, cand_fa
         score += settings.WEIGHT_BIRTHDAY_MATCH
     return score
 
-# --- CORE LOGIC (Не залежить від FastAPI Depends) ---
+
+# --- CORE LOGIC ---
 async def run_risk_analysis(
-    parser: ParserService,
-    crypto: CryptoService,
-    db: GraphDBService,
-    raw_json: Optional[dict] = None,
-    file: Optional[UploadFile] = None
+        parser: ParserService,
+        crypto: CryptoService,
+        db: GraphDBService,
+        raw_json: Optional[dict] = None,
+        file: Optional[UploadFile] = None
 ) -> RiskAnalysisResponse:
     try:
         if raw_json is not None:
@@ -74,12 +85,20 @@ async def run_risk_analysis(
                 if fam_name:
                     current_file_family_hashes.add(crypto.hash_data(fam_name))
 
-        id_map = {}
+        id_map = {}  # Mapping: Parser_ID -> Database_UUID
         declarant_uuid = None
 
+        # --- ОБРОБКА НОД ---
         for node in nodes:
             props = node["properties"]
             ntype = node["type"]
+
+            # Визначаємо тимчасовий ID з парсера
+            parser_id = props.get("taxNumber") or props.get("edrpou") or props.get("asset_id") or props.get(
+                "liability_id")
+            if ntype == "Person" and props.get("role") == "Declarant":
+                parser_id = props.get("taxNumber") if props.get("taxNumber") else "1"
+
             node_uuid = None
 
             # 1. ДЕКЛАРАНТ
@@ -115,11 +134,7 @@ async def run_risk_analysis(
                                 best_uuid = cand.get("uuid")
                                 break
 
-                if best_uuid:
-                    node_uuid = best_uuid
-                else:
-                    node_uuid = str(uuid.uuid4())
-
+                node_uuid = best_uuid if best_uuid else str(uuid.uuid4())
                 declarant_uuid = node_uuid
 
                 db_props = {
@@ -137,31 +152,38 @@ async def run_risk_analysis(
                         db_props[k] = crypto.encrypt(str(v))
 
                 db.upsert_person(node_uuid, db_props)
+
+                # Мапінг для декларанта (часто "1" у парсері)
                 id_map["1"] = node_uuid
-                if props.get("taxNumber"): id_map[props.get("taxNumber")] = node_uuid
+                if parser_id: id_map[parser_id] = node_uuid
 
-            # 2. КОМПАНІЇ
-            elif ntype == "Company":
-                edrpou = props.get("edrpou")
-                if is_valid(edrpou):
-                    enc = {"edrpou": edrpou}
-                    if props.get("name"): enc["name"] = crypto.encrypt(props["name"])
-                    db.upsert_company(edrpou, enc)
-                    id_map[edrpou] = edrpou
-
-            # 3. ВСЕ ІНШЕ
+            # 2. ВСІ ІНШІ НОДИ
             else:
-                parser_id = props.get("asset_id") or props.get("liability_id") or props.get("taxNumber")
-                if parser_id:
-                    node_uuid = parser_id
+                # Якщо ID вже є в мапі (дублікат) - беремо його, інакше генеруємо новий
+                if parser_id and parser_id in id_map:
+                    node_uuid = id_map[parser_id]
                 else:
-                    node_uuid = str(uuid.uuid4())
+                    # Для компаній з ЄДРПОУ можна використовувати його як стабільний ID, для решти - UUID
+                    if ntype == "Company" and is_valid(parser_id):
+                        node_uuid = parser_id  # EDRPOU як UUID (або можна генерувати UUID5)
+                    else:
+                        node_uuid = str(uuid.uuid4())
 
                 enc = {"uuid": node_uuid}
+                # Зберігаємо бізнес-ключі
+                if ntype == "Company" and is_valid(parser_id):
+                    enc["edrpou"] = parser_id
+                elif ntype == "Asset" and is_valid(parser_id):
+                    enc["asset_id"] = parser_id
+
                 for k, v in props.items():
                     if is_valid(str(v)): enc[k] = crypto.encrypt(str(v))
 
-                if ntype == "Asset":
+                if ntype == "Company":
+                    # Використовуємо EDRPOU як ключ для upsert, якщо він є
+                    key = enc.get("edrpou", node_uuid)
+                    db.upsert_company(key, enc)
+                elif ntype == "Asset":
                     db.upsert_asset(node_uuid, enc)
                 elif ntype == "Liability":
                     db.upsert_liability(node_uuid, enc)
@@ -171,18 +193,33 @@ async def run_risk_analysis(
                 if parser_id:
                     id_map[parser_id] = node_uuid
 
+            # !!! ОНОВЛЮЄМО ОБ'ЄКТ PARSED !!!
+            # Записуємо реальний UUID, щоб фронтенд отримав ті самі ID, що і в базі
+            node["properties"]["uuid"] = node_uuid
+            node["identity"] = node_uuid
+
         # --- ОБРОБКА ЗВ'ЯЗКІВ ---
+        valid_relationships = []
         for r in parsed.get("relationships", []):
             f_key = r["from_key"]
             t_key = r["to_key"]
-            f_uuid = id_map.get(f_key) or f_key
-            t_uuid = id_map.get(t_key) or t_key
 
+            f_uuid = id_map.get(f_key)
+            t_uuid = id_map.get(t_key)
+
+            # Спец. обробка для декларанта
             if f_key == "1" and declarant_uuid: f_uuid = declarant_uuid
             if t_key == "1" and declarant_uuid: t_uuid = declarant_uuid
 
             if f_uuid and t_uuid:
                 db.create_relationship_by_uuid(r["type"], f_uuid, t_uuid, r.get("properties", {}))
+
+                # Оновлюємо зв'язок новими UUID
+                r["from_key"] = f_uuid
+                r["to_key"] = t_uuid
+                valid_relationships.append(r)
+
+        parsed["relationships"] = valid_relationships
 
         # --- АНАЛІЗ РИЗИКІВ ---
         risks_found = []
@@ -199,24 +236,18 @@ async def run_risk_analysis(
 
         msg = "Аналіз завершено. " + ("Знайдено ризики." if risks_found else "Ризиків не виявлено.")
 
-        # ЗМІНИ ТУТ: передаємо parsed (це ваші nodes та relationships) у graph_data
         return RiskAnalysisResponse(
             message=msg,
             risks_found=risks_found,
-            graph_data=parsed
+            graph_data=parsed  # Тепер тут UUID замість тимчасових ID
         )
 
     except Exception as e:
         print(f"[ERROR Logic] {e}")
         import traceback
         traceback.print_exc()
-        raise e  # Прокидаємо помилку вище
+        raise e
     finally:
-        # Важливо: закриваємо сесію тут, або контролюємо ззовні.
-        # В даному випадку краще не закривати тут драйвер повністю, якщо він shared,
-        # але метод db.close() в вашому коді закриває ДРАЙВЕР, що може бути погано для подальших запитів.
-        # Зазвичай драйвер живе весь час життя додатку.
-        # Якщо db створюється на кожен запит - тоді ОК.
         pass
 
 
@@ -230,7 +261,6 @@ async def analyze_declaration_endpoint(
         db: GraphDBService = Depends(get_graph_db_service)
 ):
     try:
-        # Викликаємо чисту логіку, передаючи сервіси
         return await run_risk_analysis(
             parser=parser,
             crypto=crypto,
@@ -241,4 +271,22 @@ async def analyze_declaration_endpoint(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
-        db.close() # Закриваємо з'єднання тут
+        db.close()
+
+
+@router.get("/graph/full")
+async def get_full_graph_endpoint(
+        limit: int = 1000,
+        db: GraphDBService = Depends(get_graph_db_service)
+):
+    try:
+        graph_data = db.get_whole_graph(limit=limit)
+        return {
+            "message": f"Завантажено {len(graph_data['nodes'])} об'єктів з бази",
+            "graph_data": graph_data,
+            "risks_found": []
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        db.close()

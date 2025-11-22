@@ -83,10 +83,7 @@ app.include_router(documents.router, prefix="/documents", tags=["Documents"])
 app.include_router(training.router, prefix="/training", tags=["Training Simulation"])
 app.include_router(nazk.router, prefix="/nazk", tags=["NAZK Integration"])
 
-
-# TODO
-# app.include_router(analysis.router, ...) # Розкоментуй, коли буде готово
-# app.include_router(risks.router, prefix="/risks", tags=["Risk Analysis"])
+app.include_router(risks.router, prefix="/risks", tags=["Risk Analysis"])
 
 
 @app.get("/", tags=["Root"])
