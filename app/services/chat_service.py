@@ -54,9 +54,18 @@ class ChatService:
         # 3. Форматуємо результат у Pydantic схеми
         chat_summaries = []
         for chat, last_message in results:
+            formatted_last_message = None
+            if last_message:
+                truncated_content = last_message.content[:20] # Обрізаємо до 10 символів
+                if truncated_content: # Перевіряємо, чи не стало повідомлення порожнім після обрізки
+                    formatted_last_message = ChatMessageSchema(
+                        role=last_message.role,
+                        content=truncated_content
+                    )
+
             summary = ChatSummary(
                 id=chat.id,
-                last_message=ChatMessageSchema.from_orm(last_message) if last_message else None
+                last_message=formatted_last_message
             )
             chat_summaries.append(summary)
             
