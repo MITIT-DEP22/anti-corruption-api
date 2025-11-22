@@ -64,3 +64,6 @@ websockets==15.0.1
 zstandard==0.25.0
 cryptography
 neo4j
+sqlalchemy
+psycopg2-binary
+alembic

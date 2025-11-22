@@ -53,26 +53,12 @@ class LLMService:
             clean_text = response_text.replace("```json", "").replace("```", "").strip()
             return json.loads(clean_text)
         except json.JSONDecodeError:
+            logger.error(f"[LLM:JSON] Failed to parse JSON response. Raw response: '{response_text}'")
             return default_value
 
     # =========================================================================
     # ПОВНИЙ НАБІР МЕТОДІВ (Як було спочатку)
     # =========================================================================
-
-    async def check_relevance_with_history(self, question: str, chat_history: List[ChatMessage]) -> Dict:
-        # Повертаємо метод перевірки релевантності
-        history_dicts = [msg.model_dump() for msg in chat_history]
-
-        messages = [{"role": "system", "content": Prompts.RELEVANCE_CHECK}]
-        messages.extend(history_dicts)
-        messages.append({"role": "user", "content": question})
-
-        response_text = await self._call_llm(messages)
-
-        return self._parse_json_response(
-            response_text,
-            default_value={"is_relevant": False, "message": "Помилка обробки запиту."}
-        )
 
     async def rewrite_query_for_retrieval(self, question: str, chat_history: List[ChatMessage]) -> str:
         # Повертаємо повну історію, як ти просив
@@ -86,13 +72,23 @@ class LLMService:
         return rewritten.replace('"', '').replace("Key terms:", "").strip()
 
     async def get_answer_with_context(self, question: str, context: str, chat_history: List[ChatMessage]) -> str:
-        system_prompt = Prompts.MAIN_ANSWER_TEMPLATE.format(context=context)
+        # 1. Форматуємо історію чату в зрозумілий для LLM вигляд
+        history_str = "\n".join(
+            [f"{msg.role}: {msg.content}" for msg in chat_history]
+        )
 
-        history_dicts = [msg.model_dump() for msg in chat_history]
+        # 2. Створюємо новий, більш структурований промпт
+        system_prompt = Prompts.MAIN_ANSWER_TEMPLATE.format(
+            context=context,
+            chat_history=history_str
+        )
 
-        messages = [{"role": "system", "content": system_prompt}]
-        messages.extend(history_dicts)
-        messages.append({"role": "user", "content": question})
+        # 3. Формуємо фінальний запит
+        # Ми не додаємо історію сюди знову, бо вона вже є частиною системного промпту
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": question}
+        ]
 
         return await self._call_llm(messages)
 

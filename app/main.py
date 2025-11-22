@@ -5,14 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-import logging
-import sys
-import httpx
-from contextlib import asynccontextmanager
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-
-from app.api import chat, documents, training, risks, nazk
+from app.api import chat, documents, training, risks, nazk, employees
 from app.core.config import settings
 
 # --- 1. Налаштування Логування ---
@@ -84,7 +77,7 @@ app.add_middleware(
 )
 
 # --- 6. Роутери ---
-# Підключаємо лише ті, що вже працюють або в процесі розробки
+app.include_router(employees.router, prefix="/employees", tags=["Employees"])
 app.include_router(chat.router, prefix="/chat", tags=["Chat"])
 app.include_router(documents.router, prefix="/documents", tags=["Documents"])
 app.include_router(training.router, prefix="/training", tags=["Training Simulation"])

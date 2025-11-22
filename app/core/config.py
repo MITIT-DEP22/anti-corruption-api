@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     NEO4J_USER: str = os.getenv("NEO4J_USER", "neo4j")
     NEO4J_PASSWORD: str = os.getenv("NEO4J_PASSWORD", "password")
 
+    # --- POSTGRESQL (SQLAlchemy) ---
+    DATABASE_URL: str = os.getenv("DATABASE_URL", "postgresql+psycopg2://user:password@localhost:5432/db")
+
+
     # --- ENTITY RESOLUTION ---
     ENTITY_MATCH_THRESHOLD: int = 80
     WEIGHT_ID_MATCH: int = 100
