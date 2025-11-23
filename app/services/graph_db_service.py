@@ -231,3 +231,21 @@ class GraphDBService:
                 "nodes": list(nodes_map.values()),
                 "relationships": relationships
             }
+
+    def find_candidates_by_names(self, search_key: str) -> List[Dict[str, Any]]:
+        with self.driver.session() as session:
+            # ВИПРАВЛЕНИЙ ЗАПИТ: Беремо хеші для порівняння
+            query = """
+            MATCH (p:Person {search_key: $search_key})
+
+            // Отримуємо коди компаній, де працює (вони не шифровані)
+            OPTIONAL MATCH (p)-[:WORKS_AT]->(company:Company)
+
+            RETURN 
+                p.uuid as uuid,
+                p.region_hash as region_hash,    // <--- БЕРЕМО ХЕШ
+                p.family_hashes as family_hashes, // <--- БЕРЕМО СПИСОК ХЕШІВ
+                collect(DISTINCT company.edrpou) as work_edrpous
+            """
+            results = session.run(query, search_key=search_key)
+            return [dict(r) for r in results]

@@ -14,18 +14,21 @@ import re
 router = APIRouter()
 
 
-# --- Dependency Getters ---
-def get_llm_service(): return LLMService()
-
-
-def get_parser_service(llm: LLMService = Depends(get_llm_service)): return ParserService(llm)
-
-
-def get_crypto_service(): return CryptoService()
-
+# --- Dependency Getters ---\
 
 def get_graph_db_service(): return GraphDBService()
 
+def get_llm_service(): return LLMService()
+
+def get_crypto_service(): return CryptoService()
+
+def get_parser_service(
+    db: GraphDBService = Depends(get_graph_db_service),
+    crypto: CryptoService = Depends(get_crypto_service), # <--- ДОДАЛИ
+    llm: LLMService = Depends(get_llm_service)
+):
+    # Передаємо crypto_service в парсер
+    return ParserService(db_service=db, crypto_service=crypto, llm_service=llm)
 
 # --- Helper Functions ---
 def normalize(text: str) -> str:
@@ -59,7 +62,6 @@ def calculate_score(new_hashes: dict, cand_props: dict, new_family: set, cand_fa
     return score
 
 
-# --- CORE LOGIC ---
 async def run_risk_analysis(
         parser: ParserService,
         crypto: CryptoService,
@@ -68,6 +70,7 @@ async def run_risk_analysis(
         file: Optional[UploadFile] = None
 ) -> RiskAnalysisResponse:
     try:
+        # 1. ПАРСИНГ (Тут працює IdentityResolver і визначає UUID)
         if raw_json is not None:
             parsed = parser.parse_declaration_json(raw_json)
         elif file is not None:
@@ -77,7 +80,7 @@ async def run_risk_analysis(
 
         nodes = parsed.get("nodes", [])
 
-        # --- ПІДГОТОВКА СІМ'Ї (Для скорингу) ---
+        # Підготовка хешів сім'ї для майбутнього скорингу (якщо прийде нова декларація)
         current_file_family_hashes = set()
         for n in nodes:
             if n["type"] == "Person" and n["properties"].get("role") == "Family Member":
@@ -85,143 +88,108 @@ async def run_risk_analysis(
                 if fam_name:
                     current_file_family_hashes.add(crypto.hash_data(fam_name))
 
-        id_map = {}  # Mapping: Parser_ID -> Database_UUID
+        id_map = {}  # Mapping: Тимчасовий_ID -> Реальний_UUID
         declarant_uuid = None
 
-        # --- ОБРОБКА НОД ---
+        # --- ЕТАП 1: ЗБЕРЕЖЕННЯ НОД ---
         for node in nodes:
             props = node["properties"]
             ntype = node["type"]
 
-            # Визначаємо тимчасовий ID з парсера
-            parser_id = props.get("taxNumber") or props.get("edrpou") or props.get("asset_id") or props.get(
-                "liability_id")
+            # 1. Беремо UUID, який вже надав IdentityResolver
+            node_uuid = props.get("uuid")
+            if not node_uuid:
+                # Для компаній без коду або активів генеруємо новий, якщо парсер не дав
+                node_uuid = str(uuid.uuid4())
+
+            # 2. Запам'ятовуємо декларанта
             if ntype == "Person" and props.get("role") == "Declarant":
-                parser_id = props.get("taxNumber") if props.get("taxNumber") else "1"
-
-            node_uuid = None
-
-            # 1. ДЕКЛАРАНТ
-            if ntype == "Person" and props.get("role") == "Declarant":
-                full_name = normalize(props.get("full_name", ""))
-                search_key = crypto.hash_data(full_name)
-
-                attr_hashes = {}
-                if is_valid(props.get("region")):
-                    attr_hashes["region"] = crypto.hash_data(normalize(props["region"]))
-                if is_valid(props.get("nazk_id")):
-                    attr_hashes["nazk_id"] = crypto.hash_data(str(props["nazk_id"]))
-                if is_valid(props.get("taxNumber")) and len(props["taxNumber"]) > 8:
-                    attr_hashes["taxNumber"] = crypto.hash_data(props["taxNumber"])
-                if is_valid(props.get("birthday")):
-                    attr_hashes["birthday"] = crypto.hash_data(normalize(props["birthday"]))
-
-                candidates = db.find_candidates_by_key(search_key)
-                best_uuid = None
-                max_score = 0
-
-                if candidates:
-                    for cand in candidates:
-                        db_fam = cand.get("family_hashes", [])
-                        score = calculate_score(attr_hashes, cand, current_file_family_hashes, db_fam)
-                        if score > max_score:
-                            max_score = score
-
-                    if max_score >= settings.ENTITY_MATCH_THRESHOLD:
-                        for cand in candidates:
-                            db_fam = cand.get("family_hashes", [])
-                            if calculate_score(attr_hashes, cand, current_file_family_hashes, db_fam) == max_score:
-                                best_uuid = cand.get("uuid")
-                                break
-
-                node_uuid = best_uuid if best_uuid else str(uuid.uuid4())
                 declarant_uuid = node_uuid
+                # Мапимо стандартний ID "1" на реальний UUID
+                id_map["1"] = node_uuid
 
-                db_props = {
-                    "uuid": node_uuid,
-                    "search_key": search_key,
-                    "family_hashes": list(current_file_family_hashes)
-                }
-                if "region" in attr_hashes: db_props["region_hash"] = attr_hashes["region"]
-                if "nazk_id" in attr_hashes: db_props["nazk_id_hash"] = attr_hashes["nazk_id"]
-                if "taxNumber" in attr_hashes: db_props["tax_hash"] = attr_hashes["taxNumber"]
-                if "birthday" in attr_hashes: db_props["birthday_hash"] = attr_hashes["birthday"]
+            # 3. Заповнюємо id_map іншими ідентифікаторами (taxNumber, edrpou, asset_id)
+            # Це критично для відновлення зв'язків
+            keys_to_map = ["taxNumber", "edrpou", "asset_id", "liability_id", "id"]
+            for k in keys_to_map:
+                val = props.get(k)
+                if val:
+                    id_map[str(val)] = node_uuid
 
-                for k, v in props.items():
-                    if k not in db_props and is_valid(str(v)):
-                        db_props[k] = crypto.encrypt(str(v))
+            # 4. Підготовка властивостей для БД
+            db_props = {"uuid": node_uuid}
 
+            # Специфіка для Декларанта
+            if ntype == "Person" and props.get("role") == "Declarant":
+                # ВАЖЛИВО: Зберігаємо search_key ЯК Є (текстом), не хешуємо!
+                # Щоб IdentityResolver міг знайти цю людину наступного разу.
+                db_props["search_key"] = props.get("search_key")
+
+                # Зберігаємо хеші сім'ї для скорингу
+                db_props["family_hashes"] = list(current_file_family_hashes)
+
+                # Хешуємо чутливі дані для пошуку (скорингу)
+                if is_valid(props.get("region")):
+                    db_props["region_hash"] = crypto.hash_data(normalize(props["region"]))
+                if is_valid(props.get("birthday")):
+                    db_props["birthday_hash"] = crypto.hash_data(normalize(props["birthday"]))
+                if is_valid(props.get("taxNumber")) and len(props["taxNumber"]) > 8:
+                    db_props["tax_hash"] = crypto.hash_data(props["taxNumber"])
+
+            # Шифруємо всі інші текстові поля (GDPR)
+            ignored_fields = ["uuid", "search_key", "family_hashes", "region_hash", "birthday_hash", "tax_hash",
+                              "edrpou", "asset_id"]
+            for k, v in props.items():
+                if k not in db_props and k not in ignored_fields and is_valid(str(v)):
+                    db_props[k] = crypto.encrypt(str(v))
+                elif k not in db_props:
+                    # Нешифровані поля (наприклад edrpou, якщо треба шукати)
+                    db_props[k] = v
+
+            # 5. Upsert в Neo4j
+            if ntype == "Company":
+                # Для компаній використовуємо ЄДРПОУ як ключ злиття, якщо є
+                key = props.get("edrpou", node_uuid)
+                db.upsert_company(key, db_props)
+            elif ntype == "Asset":
+                db.upsert_asset(node_uuid, db_props)
+            elif ntype == "Liability":
+                db.upsert_liability(node_uuid, db_props)
+            else:
                 db.upsert_person(node_uuid, db_props)
 
-                # Мапінг для декларанта (часто "1" у парсері)
-                id_map["1"] = node_uuid
-                if parser_id: id_map[parser_id] = node_uuid
-
-            # 2. ВСІ ІНШІ НОДИ
-            else:
-                # Якщо ID вже є в мапі (дублікат) - беремо його, інакше генеруємо новий
-                if parser_id and parser_id in id_map:
-                    node_uuid = id_map[parser_id]
-                else:
-                    # Для компаній з ЄДРПОУ можна використовувати його як стабільний ID, для решти - UUID
-                    if ntype == "Company" and is_valid(parser_id):
-                        node_uuid = parser_id  # EDRPOU як UUID (або можна генерувати UUID5)
-                    else:
-                        node_uuid = str(uuid.uuid4())
-
-                enc = {"uuid": node_uuid}
-                # Зберігаємо бізнес-ключі
-                if ntype == "Company" and is_valid(parser_id):
-                    enc["edrpou"] = parser_id
-                elif ntype == "Asset" and is_valid(parser_id):
-                    enc["asset_id"] = parser_id
-
-                for k, v in props.items():
-                    if is_valid(str(v)): enc[k] = crypto.encrypt(str(v))
-
-                if ntype == "Company":
-                    # Використовуємо EDRPOU як ключ для upsert, якщо він є
-                    key = enc.get("edrpou", node_uuid)
-                    db.upsert_company(key, enc)
-                elif ntype == "Asset":
-                    db.upsert_asset(node_uuid, enc)
-                elif ntype == "Liability":
-                    db.upsert_liability(node_uuid, enc)
-                else:
-                    db.upsert_person(node_uuid, enc)
-
-                if parser_id:
-                    id_map[parser_id] = node_uuid
-
-            # !!! ОНОВЛЮЄМО ОБ'ЄКТ PARSED !!!
-            # Записуємо реальний UUID, щоб фронтенд отримав ті самі ID, що і в базі
+            # Оновлюємо об'єкт для відповіді фронтенду
             node["properties"]["uuid"] = node_uuid
             node["identity"] = node_uuid
 
-        # --- ОБРОБКА ЗВ'ЯЗКІВ ---
+        # --- ЕТАП 2: ЗБЕРЕЖЕННЯ ЗВ'ЯЗКІВ ---
         valid_relationships = []
         for r in parsed.get("relationships", []):
-            f_key = r["from_key"]
-            t_key = r["to_key"]
+            f_key = str(r["from_key"])
+            t_key = str(r["to_key"])
 
+            # Спроба знайти UUID у мапі
             f_uuid = id_map.get(f_key)
             t_uuid = id_map.get(t_key)
 
-            # Спец. обробка для декларанта
+            # ФОЛБЕК: Якщо це "1", але в мапі чомусь немає (хоча має бути), беремо declarant_uuid
             if f_key == "1" and declarant_uuid: f_uuid = declarant_uuid
             if t_key == "1" and declarant_uuid: t_uuid = declarant_uuid
 
             if f_uuid and t_uuid:
+                # Створюємо зв'язок у БД
                 db.create_relationship_by_uuid(r["type"], f_uuid, t_uuid, r.get("properties", {}))
 
-                # Оновлюємо зв'язок новими UUID
+                # Оновлюємо JSON для фронтенду реальними UUID
                 r["from_key"] = f_uuid
                 r["to_key"] = t_uuid
                 valid_relationships.append(r)
+            else:
+                print(f"[WARNING] Skipped relationship {r['type']}: {f_key}->{t_key} (UUID not found)")
 
         parsed["relationships"] = valid_relationships
 
-        # --- АНАЛІЗ РИЗИКІВ ---
+        # --- ЕТАП 3: АНАЛІЗ РИЗИКІВ ---
         risks_found = []
         if declarant_uuid:
             encrypted_risks = db.analyze_risks(declarant_uuid)
@@ -239,7 +207,7 @@ async def run_risk_analysis(
         return RiskAnalysisResponse(
             message=msg,
             risks_found=risks_found,
-            graph_data=parsed  # Тепер тут UUID замість тимчасових ID
+            graph_data=parsed
         )
 
     except Exception as e:
@@ -247,8 +215,6 @@ async def run_risk_analysis(
         import traceback
         traceback.print_exc()
         raise e
-    finally:
-        pass
 
 
 # --- ENDPOINT ---
@@ -274,19 +240,65 @@ async def analyze_declaration_endpoint(
         db.close()
 
 
+# --- app/api/risks.py ---
+
 @router.get("/graph/full")
 async def get_full_graph_endpoint(
         limit: int = 1000,
-        db: GraphDBService = Depends(get_graph_db_service)
+        db: GraphDBService = Depends(get_graph_db_service),
+        crypto: CryptoService = Depends(get_crypto_service)  # <--- 1. Отримуємо крипто-сервіс
 ):
     try:
+        # Отримуємо "сирі" (зашифровані) дані з бази
         graph_data = db.get_whole_graph(limit=limit)
+
+        # --- РОЗШИФРОВКА НОД ---
+        for node in graph_data["nodes"]:
+            props = node.get("properties", {})
+            decrypted_props = {}
+
+            for k, v in props.items():
+                # Пропускаємо системні поля (вони не шифровані)
+                if k in ["uuid", "search_key", "edrpou", "asset_id", "liability_id", "taxNumber"] or str(k).endswith(
+                        "_hash"):
+                    decrypted_props[k] = v
+                else:
+                    # Спробуємо розшифрувати. Якщо це не шифр (старі дані) — лишаємо як є.
+                    try:
+                        decrypted_props[k] = crypto.decrypt(str(v))
+                    except Exception:
+                        decrypted_props[k] = v
+
+            node["properties"] = decrypted_props
+            # Для зручності фронтенду дублюємо role та name на верхній рівень, якщо вони є
+            if "role" in decrypted_props:
+                node["role"] = decrypted_props["role"]
+            if "name" in decrypted_props:
+                node["label"] = decrypted_props["name"]
+
+        # --- РОЗШИФРОВКА ЗВ'ЯЗКІВ ---
+        # Зв'язки зазвичай не шифруються, але краще перевірити (наприклад "position" у "WORKS_AT")
+        for rel in graph_data["relationships"]:
+            props = rel.get("properties", {})
+            decrypted_rel_props = {}
+            for k, v in props.items():
+                try:
+                    decrypted_rel_props[k] = crypto.decrypt(str(v))
+                except Exception:
+                    decrypted_rel_props[k] = v
+            rel["properties"] = decrypted_rel_props
+
+            # Для відображення на фронтенді, якщо є 'relation', прокидуємо її у 'relation' поля
+            if "relation" in decrypted_rel_props:
+                rel["relation"] = decrypted_rel_props["relation"]
+
         return {
             "message": f"Завантажено {len(graph_data['nodes'])} об'єктів з бази",
             "graph_data": graph_data,
             "risks_found": []
         }
     except Exception as e:
+        print(f"[ERROR Graph Fetch] {e}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         db.close()

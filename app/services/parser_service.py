@@ -2,6 +2,8 @@ import json
 import uuid
 from typing import Any
 
+from app.services.identity_resolver import IdentityResolver
+
 
 class ParserService:
     # === 1. СЛОВНИКИ ДЛЯ ПЕРЕКЛАДУ (MAPPINGS) ===
@@ -50,8 +52,15 @@ class ParserService:
         "Real Estate": "Нерухомість"
     }
 
-    def __init__(self, llm_service=None):
+    # ОНОВЛЕНИЙ КОНСТРУКТОР
+    def __init__(self, db_service, crypto_service, llm_service=None):
+        self.db_service = db_service
+        self.crypto_service = crypto_service
         self.llm_service = llm_service
+
+        # Передаємо crypto_service в резолвер
+        self.resolver = IdentityResolver(db_service, crypto_service)
+
 
     def _get_rel_type(self, key: str) -> str:
         return self.RELATIONSHIP_MAP.get(key, key)
@@ -108,10 +117,22 @@ class ParserService:
         person_map = {}
         third_party_cache = {}
 
+        # 1. СПОЧАТКУ ВИЗНАЧАЄМО ОСОБУ
+        profile = self._extract_profile(raw_data)
+
+        # Отримуємо стабільний UUID (старий з бази або новий)
+        resolved_uuid = self.resolver.resolve_declarant_uuid(profile)
+
+        # Додаємо search_key в профіль, щоб зберегти його в ноду
+        search_key = profile["search_key"]
+        region_val = profile["region"]
+
         data = raw_data.get("data", raw_data)
 
-        self._parse_step_1_declarant(data, raw_data, nodes, relationships, person_map)
-        self._parse_step_2_family(data, nodes, relationships, person_map)
+        # Передаємо resolved_uuid та search_key в метод парсингу декларанта
+        self._parse_step_1_declarant(data, raw_data, nodes, relationships, person_map, resolved_uuid, search_key,
+                                     region_val)
+        self._parse_step_2_family(data, nodes, relationships, person_map, resolved_uuid)
         self._parse_step_3_real_estate(data, nodes, relationships, person_map, third_party_cache)
         self._parse_step_4_unfinished(data, nodes, relationships, person_map, third_party_cache)
         self._parse_step_5_movables(data, nodes, relationships, person_map, third_party_cache)
@@ -167,52 +188,97 @@ class ParserService:
             return comp_key
         return None
 
-    # --- STEP 1: DECLARANT ---
-    def _parse_step_1_declarant(self, data, raw_data, nodes, relationships, person_map):
+    def _parse_step_1_declarant(self, data, raw_data, nodes, relationships, person_map, resolved_uuid, search_key,
+                                region_val):
         step_1 = data.get("step_1", {})
         decl_info = step_1.get("data", step_1) if isinstance(step_1, dict) else {}
 
-        declarant_id = str(raw_data.get("user_declarant_id", "")) or str(raw_data.get("id", uuid.uuid4()))
-        tax_number = self._get_safe_str(decl_info.get("taxNumber")) or declarant_id
         full_name = f"{decl_info.get('lastname', '')} {decl_info.get('firstname', '')} {decl_info.get('middlename', '')}".strip()
 
-        nodes.append(
-            {"type": "Person", "properties": {"full_name": full_name, "taxNumber": tax_number, "role": "Declarant"}})
-        person_map["1"] = tax_number
+        # 1. Створюємо ноду з РЕАЛЬНИМ UUID
+        nodes.append({
+            "type": "Person",
+            "properties": {
+                "uuid": resolved_uuid,  # Це піде в базу
+                "search_key": search_key,
+                "full_name": full_name,
+                "region": region_val,
+                "role": "Declarant"
+                # "taxNumber": "1" - можна не додавати, логіка risks.py сама розбереться, якщо це декларант
+            }
+        })
+
+        # 2. ВАЖЛИВО: Для зв'язків використовуємо ID "1", а не UUID!
+        # Контролер (run_risk_analysis) сам замінить "1" на resolved_uuid через id_map.
+        declarant_temp_id = "1"
+        person_map["1"] = declarant_temp_id
 
         work_name = self._get_safe_str(decl_info.get("workPlace"))
         if work_name:
             work_key = self._get_safe_str(decl_info.get("workPlaceEdrpou")) or self._generate_stable_id("company",
                                                                                                         work_name)
             nodes.append({"type": "Company", "properties": {"name": work_name, "edrpou": work_key}})
+
             relationships.append({
                 "type": self._get_rel_type("WORKS_AT"),
-                "from_key": tax_number, "to_key": work_key,
+                "from_key": declarant_temp_id,  # <--- ТУТ МАЄ БУТИ "1", А НЕ UUID
+                "to_key": work_key,
                 "properties": {"position": decl_info.get("workPost")}
             })
 
-    # --- STEP 2: FAMILY ---
-    def _parse_step_2_family(self, data, nodes, relationships, person_map):
+    # --- STEP 2: FAMILY (ВИПРАВЛЕННЯ ПРОБІЛІВ) ---
+    def _parse_step_2_family(self, data, nodes, relationships, person_map, declarant_uuid):
         step_2 = data.get("step_2", {})
         family_list = step_2.get("data", []) if isinstance(step_2, dict) else []
         if isinstance(family_list, dict): family_list = []
 
-        declarant_key = person_map.get("1")
         for mem in family_list:
+            # Формування візуального імені (як воно буде в базі)
             mem_name = f"{mem.get('lastname', '')} {mem.get('firstname', '')} {mem.get('middlename', '')}".strip()
-            mem_id = str(mem.get("id"))
-            mem_tax = self._get_safe_str(mem.get("taxNumber")) or f"family_{mem_id}"
-            person_map[mem_id] = mem_tax
+            relation = mem.get("subjectRelation", "relative")
 
-            nodes.append({"type": "Person",
-                          "properties": {"full_name": mem_name, "taxNumber": mem_tax, "role": "Family Member"}})
+            # --- ГЕНЕРАЦІЯ ID (ФІКС ДУБЛІКАТІВ) ---
+            # 1. Очищаємо кожну частину імені від пробілів та переводимо в нижній регістр окремо
+            raw_last = str(mem.get('lastname', '')).strip().lower()
+            raw_first = str(mem.get('firstname', '')).strip().lower()
+            raw_mid = str(mem.get('middlename', '')).strip().lower()
 
-            if declarant_key:
-                relationships.append({
-                    "type": self._get_rel_type("FAMILY_MEMBER"),
-                    "from_key": declarant_key, "to_key": mem_tax,
-                    "properties": {"relation": mem.get("subjectRelation")}
-                })
+            # 2. Злипаємо ім'я без пробілів (щоб "ЮРІЙ " і "ЮРІЙ" дали однаковий результат)
+            name_for_seed = f"{raw_last}{raw_first}{raw_mid}"
+
+            # 3. Те саме для відносин ("Чоловік" vs "чоловік")
+            relation_for_seed = str(relation).strip().lower()
+
+            # 4. Створюємо seed
+            unique_seed = f"{declarant_uuid}_{name_for_seed}_{relation_for_seed}"
+            family_uuid = self._generate_stable_id("family_member", unique_seed)
+
+            # --- КІНЕЦЬ ГЕНЕРАЦІЇ ID ---
+
+            # Отримуємо внутрішній ID JSON
+            mem_id_json = str(mem.get("id"))
+
+            # Мапінг для активів: "короткий ID" -> "короткий ID"
+            # (risks.py розбереться через властивість "id" у ноді)
+            person_map[mem_id_json] = mem_id_json
+
+            nodes.append({
+                "type": "Person",
+                "properties": {
+                    "uuid": family_uuid,
+                    "id": mem_id_json,  # Зв'язка для risks.py
+                    "full_name": mem_name,  # Тут залишаємо гарне ім'я з пробілами
+                    "taxNumber": self._get_safe_str(mem.get("taxNumber")),
+                    "role": "Family Member"
+                }
+            })
+
+            relationships.append({
+                "type": self._get_rel_type("FAMILY_MEMBER"),
+                "from_key": "1",
+                "to_key": mem_id_json,  # Посилання на ID властивості
+                "properties": {"relation": relation}
+            })
 
     def _parse_step_3_real_estate(self, data, nodes, relationships, person_map, third_party_cache):
         step_3 = data.get("step_3", {})
@@ -656,3 +722,50 @@ class ParserService:
                     "from_key": declarant_key, "to_key": org_key,
                     "properties": {"role": "Member"}
                 })
+
+    # --- ДОПОМІЖНИЙ МЕТОД ДЛЯ КЛЮЧА ---
+    def _create_search_key(self, lastname, firstname, middlename):
+        import re
+        raw = f"{lastname}{firstname}{middlename}"
+        # Використовуємо жорстку нормалізацію, як у скорингу
+        return re.sub(r'[^a-zA-Zа-яА-ЯіІїЇєЄґҐ0-9]', '', str(raw)).lower()
+
+    # --- ЕКСТРАКЦІЯ ПРОФІЛЮ ДЛЯ ПОРІВНЯННЯ ---
+    def _extract_profile(self, raw_data: dict) -> dict:
+        data = raw_data.get("data", raw_data)
+        step_1 = data.get("step_1", {})
+        decl_info = step_1.get("data", step_1) if isinstance(step_1, dict) else {}
+
+        l_name = self._get_safe_str(decl_info.get("lastname"))
+        f_name = self._get_safe_str(decl_info.get("firstname"))
+        m_name = self._get_safe_str(decl_info.get("middlename"))
+
+        # 1. Search Key
+        search_key = self._create_search_key(l_name, f_name, m_name)
+
+        # 2. Region (Місце реєстрації)
+        # В JSON це часто поля actual_region / registered_city тощо.
+        # Беремо перше доступне
+        region = (self._get_safe_str(decl_info.get("actual_region")) or
+                  self._get_safe_str(decl_info.get("registered_region")) or
+                  self._get_safe_str(decl_info.get("city")))  # іноді місто пишеться як регіон
+
+        # 3. Work (EDRPOU)
+        work_edrpou = self._get_safe_str(decl_info.get("workPlaceEdrpou"))
+
+        # 4. Family Names
+        family_names = []
+        step_2 = data.get("step_2", {})
+        family_list = step_2.get("data", []) if isinstance(step_2, dict) else []
+        for mem in family_list:
+            fname = f"{mem.get('lastname', '')} {mem.get('firstname', '')} {mem.get('middlename', '')}".strip()
+            if fname:
+                family_names.append(fname)
+
+        return {
+            "search_key": search_key,
+            "full_name": f"{l_name} {f_name} {m_name}".strip(),
+            "region": region,
+            "work_edrpous": [work_edrpou] if work_edrpou else [],
+            "family_names": family_names
+        }

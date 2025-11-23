@@ -10,12 +10,21 @@ from app.api.risks import run_risk_analysis, get_crypto_service, get_graph_db_se
 
 router = APIRouter()
 
+
 def get_nazk() -> NazkService:
     return NazkService()
 
-def get_parser() -> ParserService:
-    return ParserService(LLMService())
 
+# --- ВИПРАВЛЕНА ФУНКЦІЯ ---
+def get_parser(
+    db: GraphDBService = Depends(get_graph_db_service),
+    crypto: CryptoService = Depends(get_crypto_service) # <--- ДОДАЛИ
+) -> ParserService:
+    llm = LLMService()
+    return ParserService(db_service=db, crypto_service=crypto, llm_service=llm)
+
+
+# ---------------------------
 
 def get_readable_type(item: dict) -> str:
     # type 2 = Повідомлення про зміни
@@ -31,6 +40,7 @@ def get_readable_type(item: dict) -> str:
     }
     return mapping.get(item.get("declaration_type"), "Декларація")
 
+
 @router.get("/search")
 async def search(query: str = Query(..., min_length=3), nazk: NazkService = Depends(get_nazk)):
     results = await nazk.search(query)
@@ -41,14 +51,15 @@ async def search(query: str = Query(..., min_length=3), nazk: NazkService = Depe
 
     return {"data": results}
 
+
 @router.post("/load")
 async def load_and_analyze(
-    payload: dict = Body(...),
-    nazk: NazkService = Depends(get_nazk),
-    parser: ParserService = Depends(get_parser),
-    # !!! ДОДАЄМО ЗАЛЕЖНОСТІ ТУТ !!!
-    crypto: CryptoService = Depends(get_crypto_service),
-    db: GraphDBService = Depends(get_graph_db_service)
+        payload: dict = Body(...),
+        nazk: NazkService = Depends(get_nazk),
+        parser: ParserService = Depends(get_parser),
+        # !!! ДОДАЄМО ЗАЛЕЖНОСТІ ТУТ !!!
+        crypto: CryptoService = Depends(get_crypto_service),
+        db: GraphDBService = Depends(get_graph_db_service)
 ):
     doc_id = payload.get("declaration_id")
     if not doc_id:
@@ -69,4 +80,9 @@ async def load_and_analyze(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
+        # Важливо: run_risk_analysis використовує db для аналізу,
+        # але parser має свій екземпляр db (через Depends).
+        # FastAPI сам закриє з'єднання, якщо воно створене через Depends з yield.
+        # Якщо у вас в get_graph_db_service просто return GraphDBService(),
+        # то db.close() тут потрібен.
         db.close()
