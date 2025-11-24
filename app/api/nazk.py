@@ -1,3 +1,5 @@
+from typing import Optional
+
 from fastapi import APIRouter, Depends, Query, Body, HTTPException
 from app.services.nazk_service import NazkService
 from app.services.parser_service import ParserService
@@ -42,8 +44,19 @@ def get_readable_type(item: dict) -> str:
 
 
 @router.get("/search")
-async def search(query: str = Query(..., min_length=3), nazk: NazkService = Depends(get_nazk)):
-    results = await nazk.search(query)
+async def search(
+    query: str = Query(..., min_length=3),
+    # Додаємо параметри сюди:
+    declaration_type: Optional[int] = Query(None),
+    declaration_year: Optional[int] = Query(None),
+    nazk: NazkService = Depends(get_nazk)
+):
+    # Передаємо їх у сервіс
+    results = await nazk.search(
+        query=query,
+        declaration_type=declaration_type,
+        declaration_year=declaration_year
+    )
 
     if "data" in results:
         for item in results["data"]:
