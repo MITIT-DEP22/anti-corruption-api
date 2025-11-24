@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import chat, documents, training, risks, nazk, employees
+from app.api import chat, documents, training, risks, nazk, employees, reports
 from app.core.config import settings
 
 # --- 1. Налаштування Логування ---
@@ -84,6 +84,7 @@ app.include_router(training.router, prefix="/training", tags=["Training Simulati
 app.include_router(nazk.router, prefix="/nazk", tags=["NAZK Integration"])
 
 app.include_router(risks.router, prefix="/risks", tags=["Risk Analysis"])
+app.include_router(reports.router, prefix="/reports", tags=["Reports"])
 
 
 @app.get("/", tags=["Root"])
