@@ -13,7 +13,7 @@ temp_downloads/
 *.tmp
 
 # Ignore the cache directory
-cache/
+# cache/
 
 # Ignore Git files
 .git

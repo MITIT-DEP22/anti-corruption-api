@@ -47,6 +47,12 @@ RUN mkdir -p /app/chroma_db /app/temp_downloads /app/app/templates \
 # Copy application code
 COPY . .
 
+# Copy cache directory for ChromaDB
+COPY cache/clean /app/cache/clean
+
+# Populate ChromaDB
+RUN python scripts/chroma_fill.py
+
 # Expose the port the app runs on
 EXPOSE 8000
 
