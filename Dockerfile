@@ -1,5 +1,6 @@
 # Multi-stage build for optimized image size
-FROM python:3.11-slim as builder
+# Використовуємо AS (великими), щоб прибрати попередження
+FROM python:3.11-slim AS builder
 
 # Set working directory
 WORKDIR /app
@@ -18,7 +19,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 
 # Install Python dependencies
-RUN pip install --default-timeout=1000 --no-cache-dir -r requirements.txt -i https://pypi.org/simple
+# !!! ВАЖЛИВО: додано прапорець --user, щоб пакети падали в /root/.local
+RUN pip install --user --default-timeout=1000 --no-cache-dir -r requirements.txt -i https://pypi.org/simple
 
 # Final stage - runtime image
 FROM python:3.11-slim
@@ -32,6 +34,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy Python dependencies from builder stage
+# Тепер це спрацює, бо ми використали --user у попередньому етапі
 COPY --from=builder /root/.local /root/.local
 
 # Make sure scripts in .local are usable
@@ -43,10 +46,6 @@ RUN mkdir -p /app/chroma_db /app/temp_downloads /app/app/templates \
 
 # Copy application code
 COPY . .
-
-# Create non-root user for security (optional but recommended)
-# RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
-# USER appuser
 
 # Expose the port the app runs on
 EXPOSE 8000
