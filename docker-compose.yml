@@ -30,8 +30,29 @@ services:
     networks:
       - custom_net
 
+  api:
+    build:
+      context: .
+    container_name: artemida_api
+    depends_on:
+      - postgres
+      - neo4j
+    ports:
+      - "${FASTAPI_PORT:-8000}:8000"
+    volumes:
+      # Mount a volume for ChromaDB to persist data
+      - chroma_data:/app/chroma_db
+      # Mount the application code for live-reloading during development
+      - .:/app
+    env_file:
+      - .env
+    networks:
+      - custom_net
+    restart: unless-stopped
+
 volumes:
   postgres_data:
+  chroma_data:
 
 networks:
   custom_net:
