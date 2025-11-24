@@ -6,10 +6,25 @@ from fastapi import HTTPException
 class NazkService:
     BASE_URL = "https://public-api.nazk.gov.ua/v2"
 
-    async def search(self, query: str, page: int = 1):
+    async def search(
+            self,
+            query: str,
+            page: int = 1,
+            declaration_type: int = None,  # <--- Додали
+            declaration_year: int = None  # <--- Додали
+    ):
         params = {"query": query, "page": page}
+
+        # Додаємо їх у параметри запиту до НАЗК, якщо вони існують
+        if declaration_type:
+            params["declaration_type"] = declaration_type
+
+        if declaration_year:
+            params["declaration_year"] = declaration_year
+
         async with httpx.AsyncClient(timeout=30.0) as client:
             try:
+                # Тепер параметри полетять на сервер НАЗК
                 r = await client.get(f"{self.BASE_URL}/documents/list", params=params)
                 r.raise_for_status()
 
