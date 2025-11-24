@@ -44,11 +44,14 @@ ENV PATH=/root/.local/bin:$PATH
 RUN mkdir -p /app/chroma_db /app/temp_downloads /app/app/templates \
     && chmod -R 755 /app
 
-# Copy application code (cache/clean is included since cache/ is not in .dockerignore)
+# Copy application code
 COPY . .
 
-# Populate ChromaDB - run from scripts directory so relative paths work correctly
-RUN cd scripts && python chroma_fill.py
+# Copy cache directory for ChromaDB
+COPY cache/clean /app/cache/clean
+
+# Populate ChromaDB
+RUN python scripts/chroma_fill.py
 
 # Expose the port the app runs on
 EXPOSE 8000
