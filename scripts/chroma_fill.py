@@ -6,7 +6,7 @@ from chromadb.utils import embedding_functions
 # --- НАЛАШТУВАННЯ ---
 INPUT_DIR = "../cache/clean/"  # Папка з файлами
 DB_PATH = "../chroma_db"  # Де буде база
-COLLECTION_NAME = "legal_docs"  # Назва колекції
+COLLECTION_NAME = "documents"  # Назва колекції
 EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
 # --- НАЛАШТУВАННЯ ЧАНКІНГУ (Символи) ---
