@@ -24,7 +24,10 @@ class LLMService:
         payload = {
             "model": self.model,
             "messages": messages,
-            "stream": False
+            "stream": False,
+            "options": {
+                "seed": 22
+            }
         }
 
         try:
