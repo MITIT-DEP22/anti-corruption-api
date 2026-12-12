@@ -5,7 +5,7 @@ from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
-from docxtpl import DocxTemplate
+from docform import DocxTemplate
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
