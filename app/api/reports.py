@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
-from docxtpl import DocxTemplate, RichText
+from docform import DocxTemplate, RichText
 import os
 import json
 import io
